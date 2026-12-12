@@ -215,7 +215,7 @@ class MailWatch:
                     continue
                 card=_record(source,row,now,profile)
                 if card:
-                    card={k:card.get(k) for k in ("title","category","priority","score","action","deadline","url","sender_key")}
+                    card={k:card.get(k) for k in ("title","category","priority","score","action","deadline","url","sender_key","topic","reason")}
                 fresh[ident]=(received,card)
             urgent_cards=[]
             if prefs["mode"]=="smart" and not quiet and count<2:

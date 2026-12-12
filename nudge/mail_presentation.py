@@ -16,13 +16,24 @@ ACTIONS = {
     "respond": "Review the reply or confirmation requested.",
     "review": "Check the review request.",
     "apply": "Review the application instructions.",
+    "register": "Check whether registration is needed.",
     "check schedule": "Check the updated time or venue.",
     "check source": "Check what the sender is asking you to do.",
     "read": "No clear action detected.",
 }
+TOPICS = {"coursework":"Coursework or exams", "faculty":"Faculty or teaching", "campus":"Campus or hostel",
+          "research":"Research or fellowship", "internship":"Internship or placement"}
+REASONS = {
+    "near_cutoff":"an action and a near-term exact cutoff",
+    "marked_relative":"an importance mark and relative timing",
+    "stated_cutoff":"a stated cutoff",
+    "explicit_action":"an apparent action request",
+    "provider_marker":"marked important in your inbox",
+    "profile_match":"a match with your saved interests",
+}
 KEY = re.compile(r"[0-9a-f]{16}\Z")
 LINKISH = re.compile(r"(?:\b[a-z][a-z0-9+.-]{1,24}://|\b[a-z0-9-]+(?:\.[a-z0-9-]+)*\.[a-z]{2,24}\b)",re.I)
-MAX_TITLE = 112
+MAX_TITLE = 90
 MAX_ROWS = 5
 MAX_PAGES = 5
 
@@ -66,8 +77,15 @@ def summary_line(store, ident, source, card, *, quote, index=1):
     cutoff = _cutoff(store,card.get("deadline"))
     if cutoff:
         lines.append(cutoff)
-    if quote and isinstance(ident,str) and KEY.fullmatch(ident):
-        lines.append(f"Ref: [{ident}]")
+    if quote:
+        topic = TOPICS.get(card.get("topic"))
+        reason = REASONS.get(card.get("reason"))
+        if priority=="Cutoff passed" and card.get("reason") in {"near_cutoff","stated_cutoff"}:
+            reason = None
+        if topic or reason:
+            lines.append(" · ".join(filter(None,(topic,"Why: "+reason if reason else None))))
+        if isinstance(ident,str) and KEY.fullmatch(ident):
+            lines.append(f"Ref: [{ident}]")
     return "\n".join(lines)
 
 

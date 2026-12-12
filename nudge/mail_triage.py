@@ -45,15 +45,34 @@ CATEGORIES = {
     "club": re.compile(r"\b(?:club|amfoss|hackathons?|workshop|volunteer|student (?:society|chapter)|"
                        r"committee|organizing team)\b", re.I),
 }
+# Fixed subtopics refine previews without changing the broad focus/filter categories.
+TOPICS = (
+    ("research","career",re.compile(r"\b(?:research (?:internships?|fellowships?|assistantships?|placements?|"
+        r"positions?|projects? (?:call|opening)|opportunit(?:y|ies)|programme|program)|student research|"
+        r"summer fellowships?|undergraduate research|phd studentships?|lab openings?)\b",re.I)),
+    ("internship","career",re.compile(r"\b(?:internships?|campus placements?|placement drives?|"
+        r"graduate trainees?|job interviews?|recruitment drives?)\b",re.I)),
+    ("coursework","academic",re.compile(r"\b(?:assignments?|coursework|homework|quizzes|quiz|"
+        r"exams?|examinations?|viva(?: voce)?|midterms?|end[- ]sems?|lab (?:submissions?|practicals?|evaluations?)|"
+        r"grading|syllabus|make[- ]up (?:exams?|classes?))\b",re.I)),
+    ("faculty","academic",re.compile(r"\b(?:faculty|professors?|instructors?|office hours|"
+        r"teaching assistants?|academic advis(?:er|or)|lecture (?:notice|update|rescheduled)|"
+        r"department (?:notice|announcement))\b",re.I)),
+    ("campus","academic",re.compile(r"\b(?:hostels?|residence hall|campus (?:shuttle|notice|event|closure)|"
+        r"room allotment|student affairs|canteen|mess (?:timing|schedule|committee)|"
+        r"semester registration|course registration|fee payment deadline|library (?:hours|closure))\b",re.I)),
+)
 ACTIONS = {
+    "apply": re.compile(r"\b(?:applications? (?:closes?|deadline|due)|"
+                        r"apply (?:by|before)|complete your application)\b", re.I),
+    "register": re.compile(r"\b(?:registrations? (?:closes?|deadline|required)|"
+                           r"(?:please|must) register|register (?:by|before|now))\b",re.I),
+    "respond": re.compile(r"\b(?:please (?:reply|respond|confirm|rsvp)|reply by|respond by|"
+                          r"confirmation required|response required|rsvp by|interview invitation)\b", re.I),
     "submit": re.compile(r"\b(?:please (?:submit|upload|complete|fill)|must (?:submit|upload|complete)|"
                          r"submission (?:deadline|closes?|due)|submit (?:your|the)|"
                          r"assignment (?:due|submission|deadline))\b", re.I),
-    "respond": re.compile(r"\b(?:please (?:reply|respond|confirm|rsvp)|reply by|respond by|"
-                          r"confirmation required|response required|rsvp by)\b", re.I),
     "review": re.compile(r"\b(?:please review|review requested|review required|changes requested)\b", re.I),
-    "apply": re.compile(r"\b(?:applications? (?:closes?|deadline|due)|"
-                        r"apply (?:by|before)|complete your application)\b", re.I),
     "check schedule": re.compile(r"\b(?:rescheduled|schedule (?:change|changed)|"
                                  r"venue (?:change|changed)|new (?:time|venue))\b", re.I),
     "check source": re.compile(r"\b(?:action required|required action|you must)\b", re.I),
@@ -62,6 +81,7 @@ ACTIONS = {
 # while its actual received timestamp is recent. It is never made into a date.
 ACADEMIC_CUTOFF = re.compile(r"\b(?:assignment|homework|coursework|lab)\s+(deadline(?=\s*[:\-])|due)\b", re.I)
 RESPONSE_CUTOFF = re.compile(r"\b(?:reply|respond|rsvp)\s+by\b", re.I)
+REGISTER_CUTOFF = re.compile(r"\bregister\s+by\b",re.I)
 RELATIVE = re.compile(
     r"\b(?:by (?:end of (?:the )?day |eod )?(?:today|tomorrow)|"
     r"(?:due|closes?|responses? required) (?:today|tomorrow)|within (?:24|48) hours)\b", re.I
@@ -190,15 +210,26 @@ def classify(source, row, now, profile=None):
     promoted = (row.get("promotion") is True or row.get("is_promotion") is True or
                 row.get("is_bulk") is True or bool(PROMO.search(subject)))
     category = "promotion" if promoted else "personal"
+    topic = None
     if not promoted:
-        # Direct subject matches carry more weight than snippets mentioning a topic.
-        weights = {name: (3 if pattern.search(subject) else 0) + (1 if pattern.search(detail) else 0)
-                   for name, pattern in CATEGORIES.items()}
-        best = max(weights, key=weights.get)
-        if weights[best]:
-            category = best
+        # An explicit header topic wins over broad incidental words such as
+        # "University" in a research invitation. Detail-only categories keep
+        # the legacy fallback and do not become a specific displayed topic.
+        for hint, group, pattern in TOPICS:
+            if pattern.search(subject):
+                topic, category = hint, group
+                break
+        if topic is None:
+            weights = {name: (3 if pattern.search(subject) else 0) + (1 if pattern.search(detail) else 0)
+                       for name, pattern in CATEGORIES.items()}
+            best = max(weights, key=weights.get)
+            if weights[best]:
+                category = best
 
-    action = next((name for name, pattern in ACTIONS.items() if pattern.search(copy)), "read")
+    action = next((name for name, pattern in ACTIONS.items()
+                   if name!="check source" and pattern.search(subject)),None)
+    if action is None:
+        action = next((name for name, pattern in ACTIONS.items() if pattern.search(copy)), "read")
     copied = bool(RELAYED.search(copy))
     if promoted or copied or UNCERTAIN.search(copy):
         # Do not promote marketing or forwarded/tentative context as urgent.
@@ -208,6 +239,7 @@ def classify(source, row, now, profile=None):
     if not promoted and not copied and not UNCERTAIN.search(copy):
         normalized=ACADEMIC_CUTOFF.sub(lambda m: "submission "+m[1],copy)
         normalized=RESPONSE_CUTOFF.sub("submission due by",normalized)
+        normalized=REGISTER_CUTOFF.sub("registration due by",normalized)
         extracted = explicit_deadline(normalized)
         due = _epoch(extracted)
         if due is not None and not 0 < due - current <= 366 * DAY:
@@ -218,22 +250,29 @@ def classify(source, row, now, profile=None):
     exact = due is not None and due - current <= 2 * DAY
     actionable = action not in {"read", "check source"}
     specific = category in CATEGORIES
+    reason = None
     if promoted:
         priority, score = "low", 0
     elif not private_subject and actionable and ((exact and (specific or marked)) or (relative and specific)):
-        priority, score = "urgent", 90
+        priority = "urgent"
+        score = (98 if due-current <= 12*3600 else 96) if exact else 90
+        reason = "near_cutoff" if exact else "marked_relative"
     elif not private_subject and (actionable or due is not None or (marked and specific)):
-        priority, score = "high", 65
+        priority = "high"
+        reason = "stated_cutoff" if due is not None else "explicit_action" if actionable else "provider_marker"
+        score = {"stated_cutoff":72,"explicit_action":68,"provider_marker":60}[reason]
     else:
         priority, score = "normal", 35
 
     if not promoted and _personal_match(profile, subject):
         score += 5
+        if not private_subject and reason is None:
+            reason = "profile_match"
     # Hash instead of exporting raw sender details; this is a grouping key,
     # not verification of the address or proof of who sent the message.
     sender_key = sha256(f"{local}@{host}".encode()).hexdigest()[:24] if host else ""
     return {
         "id": ident, "title": safe_title, "category": category, "priority": priority,
         "score": score, "action": action, "deadline": due, "url": _safe_url(source, row.get("url")),
-        "sender_key": sender_key,
+        "sender_key": sender_key, "topic": topic if not private_subject else None, "reason": reason,
     }

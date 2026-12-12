@@ -27,3 +27,9 @@ returned. It does not use a link found in email text.
 - An apparent cutoff is a hint, not a verified commitment. Check the original
   message before acting. The classifier never sends, drafts or edits mail,
   creates a task or reminder, or verifies eligibility.
+
+## Why a message ranks where it does
+
+Requested previews can distinguish coursework or exams, faculty or teaching, campus or hostel notices, research, and internships based on explicit subject clues. Those labels refine, but do not replace, the broad categories used by focus settings. A campus registration notice is not treated as an instruction to register, and an importance mark is not proof of sender authenticity.
+
+The preview can explain an exact near-term cutoff, apparent action request, provider importance mark, or a match with a locally saved interest. Within the same priority, an exact near cutoff ranks ahead of relative phrasing, and a concrete action outranks a provider importance mark alone. It does not include which private interest matched. A relative deadline such as “tomorrow” does not become a clock time or qualify for an immediate push by itself. Current notices retain their existing closed vocabulary and omit subjects and mailbox links. Older cached messages may not include the new explanation.
