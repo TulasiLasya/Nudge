@@ -24,7 +24,7 @@ from .locking import single_worker
 from .usage import Usage
 from .store import Store
 from .telegram_api import BotAPI, BotError
-from . import conversation, telegram_cards
+from . import conversation, mail_history, telegram_cards
 from .telegram_state import State
 
 LOG = logging.getLogger("nudge.telegram")
@@ -37,6 +37,7 @@ COMMANDS = [
     ("start","Open the private menu"), ("tasks","List tasks"), ("reminders","List reminders"),
     ("memories","View saved memories"), ("memory_status","See what is local or shared"),
     ("briefing","Show a local briefing"), ("agenda","Show tasks and upcoming calendar items"),
+    ("mailsearch","Search historical Gmail messages"),
     ("email","Summarize recently monitored email"), ("email_settings","Adjust local email notifications"),
     ("email_status","Check monitored inboxes"),
     ("source","Preview a connected application"), ("review","Review open deadlines and selected apps"),
@@ -79,6 +80,7 @@ class Telegram:
         self.media = self.connectors = self.alerts = None
         self.watch_opportunities = False
         self.mail = None
+        self.mail_history = mail_history.History(self)
 
     def authorized(self, update):
         """Require the configured person in a private one-to-one chat, including callbacks."""
@@ -101,6 +103,8 @@ class Telegram:
                 return None
             if data in ("tasks","reminders","memories","briefing"):
                 return {"text":"/"+data,"callback":ident}
+            if mail_history.valid_callback(data):
+                return {"mail_history_page":data,"callback":ident}
             if conversation.valid_callback(data):
                 return {"conversation_choice":data,"callback":ident}
             if telegram_cards.valid_callback(data):
@@ -158,15 +162,22 @@ class Telegram:
         return replies
 
     def message(self, body):
+        if "mail_history_page" in body:
+            conversation.pause(self)
+            return self.mail_history.page(body["mail_history_page"])
         if "conversation_choice" in body:
+            self.mail_history.pause()
             return conversation.choose(self,body["conversation_choice"])
         if body.get("forwarded"):
+            self.mail_history.pause()
             conversation.pause(self)
             return self.texts("I won’t act on forwarded text. Tell me what you want to do with it.")
         if "card_action" in body:
+            self.mail_history.pause()
             conversation.pause(self)
             return telegram_cards.dispatch(self,body["card_action"])
         if any(k in body for k in ("voice","photo","document")):
+            self.mail_history.pause()
             conversation.pause(self)
             if self.media is None:
                 return self.texts("Attachment analysis is off. Send text or enable NUDGE_TELEGRAM_MEDIA.")
@@ -179,6 +190,13 @@ class Telegram:
             return self.texts("This version handles text. Use /help.")
         verb, _, arg = value.partition(" ")
         arg = arg.strip()
+        if verb=="/mailsearch" or mail_history.requested(value):
+            conversation.pause(self)
+            return self.mail_history.search(arg if verb=="/mailsearch" else value)
+        if historical:=self.mail_history.followup(value):
+            conversation.pause(self)
+            return historical
+        self.mail_history.pause()
         if verb.startswith("/"):
             conversation.pause(self)
         if verb in {"/start","/menu"}:
