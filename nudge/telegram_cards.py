@@ -124,10 +124,8 @@ def local_detail(bot, kind, action, ident):
         return reply(bot,f"{kind.title()} #{ident} is no longer available.",[back])
     if action=="e":
         if kind=="task":
-            text=(f"Edit task #{ident}\nSend /edit task {ident} NEW TITLE\n"
-                  f"To set a due date: /edit task {ident} NEW TITLE | YYYY-MM-DDTHH:MM\n"
-                  "Use your configured timezone, or add an offset. Use | clear to remove the date. "
-                  "Nothing has changed yet.")
+            from .task_edit import start
+            return start(bot,ident)
         else:
             cancellation = (f"To replace the existing reminder, send /cancel {ident} confirm first.\n"
                             if row["state"]=="active" else "")
@@ -139,7 +137,7 @@ def local_detail(bot, kind, action, ident):
     lines = [f"{icon} {kind.title()} details",""]+_local_lines(bot.store,kind,row)
     if kind=="reminder" and row["last_notified"] is not None:
         lines.append("Last triggered: "+_time(bot.store,row["last_notified"]))
-    edit = button("Edit help",f"v1:{kind[0]}:e:{ident}")
+    edit = button("Edit task" if kind=="task" else "Edit help",f"v1:{kind[0]}:e:{ident}")
     return reply(bot,"\n".join(lines),[[edit,*back]])
 
 

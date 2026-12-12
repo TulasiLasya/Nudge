@@ -100,7 +100,7 @@ class State:
         cutoff = self.s.clock() - 10 * 86400
         now=self.s.clock()
         with self.s.db() as db:
-            for key in ("conversation-pending-v1","conversation-last-action-v1"):
+            for key in ("conversation-pending-v1","conversation-last-action-v1","task-edit-draft-v1"):
                 value=self.get(key,None,db)
                 if value and now>=value["expires"]:
                     self.put(key,None,db)

@@ -199,6 +199,24 @@ class Store:
                 "ORDER BY status='open' DESC,due IS NULL,due,id LIMIT ?",
                 (self.owner, kind, limit))]
 
+    def task_snapshot(self, ident, *, db):
+        row = db.execute("SELECT title,due,status FROM actions WHERE owner=? AND kind='task' AND id=?",
+                         (self.owner,as_id(ident))).fetchone()
+        return dict(row) if row is not None else None
+
+    def update_task_verified(self, ident, original, changes, *, db):
+        """Caller holds a transaction spanning save, readback, and replay state."""
+        before = self.task_snapshot(ident,db=db)
+        if before is None or before != original:
+            return None
+        title,due=clean(changes["title"]),changes["due"]
+        cursor=db.execute("UPDATE actions SET title=?,due=? WHERE owner=? AND kind='task' AND id=?",
+                          (title,due,self.owner,as_id(ident)))
+        after=self.task_snapshot(ident,db=db)
+        if cursor.rowcount!=1 or after!={**before,"title":title,"due":due}:
+            raise ValueError("I couldn’t verify the saved task. The edit was not committed.")
+        return after
+
     def edit_action(self, kind, ident, **changes):
         fields = {}
         for name, value in changes.items():
@@ -211,10 +229,18 @@ class Store:
             fields[name] = value
         if not fields:
             raise ValueError("No changes requested.")
+        ident=as_id(ident)
         with self.db() as db:
-            return bool(db.execute("UPDATE actions SET " + ",".join(f"{k}=?" for k in fields)
-                                   + " WHERE owner=? AND kind=? AND id=?",
-                                   (*fields.values(), self.owner, kind, as_id(ident))).rowcount)
+            count=db.execute("UPDATE actions SET " + ",".join(f"{k}=?" for k in fields)
+                             + " WHERE owner=? AND kind=? AND id=?",
+                             (*fields.values(),self.owner,kind,ident)).rowcount
+            if count==0:
+                return False
+            row=db.execute("SELECT title,due,status,progress FROM actions WHERE owner=? AND kind=? AND id=?",
+                           (self.owner,kind,ident)).fetchone()
+            if count!=1 or row is None or any(row[key]!=value for key,value in fields.items()):
+                raise ValueError("I couldn’t verify the saved record. The edit was not committed.")
+            return True
 
     def delete_action(self, kind, ident):
         with self.db() as db:

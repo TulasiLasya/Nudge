@@ -104,6 +104,17 @@ class ChatLimits:
             values.append(int(raw) if isinstance(raw, str) and re.fullmatch(r"[0-9]{1,8}", raw) else None)
         return cls(*values)
 
+_RECORD = r"(?:tasks?|reminders?|goals?)"
+_CHANGE = r"(?:updat(?:ed|ing)|sav(?:ed|ing)|add(?:ed|ing)|creat(?:ed|ing)|set|schedul(?:ed|ing)|chang(?:ed|ing)|renam(?:ed|ing)|delet(?:ed|ing)|cancell?ed|mark(?:ed|ing)(?: as)?(?: done| complete)?)"
+_UNVERIFIED_CONFIRMATION = re.compile(
+    rf"\b(?:your |the )?{_RECORD}(?:\s*#?\d+)?\s+(?:(?:has |have |had )?been |was |were |is |are )?"
+    rf"(?:successfully )?{_CHANGE}\b"
+    rf"|\b{_CHANGE}\s+(?:(?:your|the|a|that|this)\s+)?{_RECORD}\b"
+    rf"|\b(?:i|we)(?:['’]ve| have)? (?:just |successfully )?{_CHANGE}\b[^.?!\n]{{0,100}}\b{_RECORD}\b",
+    re.I,
+)
+
+
 class Agent:
     def __init__(self, store, provider=None, *, auto_memory=True, share_context=False, reply_format=None,
                  context_limits=None):
@@ -370,6 +381,8 @@ class Agent:
                                   and not p.get("thought")).strip()
                 if not reply:
                     raise ProviderError("Gemini returned no usable answer.")
+                if not self.allow_model_mutations and _UNVERIFIED_CONFIRMATION.search(re.sub(r"[*_`]", "", reply)):
+                    return "I haven’t changed any tasks or reminders. To edit a task, open /tasks and tap Edit task."
                 return (self.reply_format(reply) if self.reply_format else reply)[:_MAX_REPLY_CHARS]
             contents.append({**content, "role": "model"})  # Preserve Gemini thought signatures.
             responses = []

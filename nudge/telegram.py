@@ -23,6 +23,7 @@ from .health import Heartbeat
 from .locking import single_worker
 from .usage import Usage
 from .store import Store
+from .task_edit import valid_callback as valid_task_edit_callback, start as start_task_edit, choose as choose_task_edit, text_reply as task_edit_reply
 from .telegram_api import BotAPI, BotError
 from . import conversation, mail_history, telegram_cards
 from .telegram_state import State
@@ -107,6 +108,8 @@ class Telegram:
                 return {"mail_history_page":data,"callback":ident}
             if conversation.valid_callback(data):
                 return {"conversation_choice":data,"callback":ident}
+            if valid_task_edit_callback(data):
+                return {"task_edit_choice":data,"callback":ident}
             if telegram_cards.valid_callback(data):
                 return {"card_action":data,"callback":ident}
             return None
@@ -168,6 +171,8 @@ class Telegram:
         if "conversation_choice" in body:
             self.mail_history.pause()
             return conversation.choose(self,body["conversation_choice"])
+        if "task_edit_choice" in body:
+            return choose_task_edit(self,body["task_edit_choice"])
         if body.get("forwarded"):
             self.mail_history.pause()
             conversation.pause(self)
@@ -341,6 +346,12 @@ class Telegram:
                 return self.texts("No trusted feeds configured. See docs/PROACTIVE-DISCOVERY.md.")
             cards=self.alerts.opportunity_cards()[:5]
             return telegram_cards.opportunities(self,cards,self.alerts.feed.errors)
+        if verb=="/edit" and (match:=re.fullmatch(r"task(?:\s+([0-9]+))?(?:\s+(.*))?",arg)):
+            if not match[1]:
+                return self.texts("Which task? Use /edit task ID or tap Edit task in your list.")
+            return start_task_edit(self,match[1],match[2] or "")
+        if edit:=task_edit_reply(self,value):
+            return edit
         if verb in {"/edit_memory","/clear_history"}:
             value=verb.replace("_","-")+(" "+arg if arg else "")
         if proposal:=conversation.handle(self,value):

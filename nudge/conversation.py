@@ -115,12 +115,21 @@ def choose(bot,value):
             repeat="I already handled the practice choice. No task was saved."
         elif item["kind"]=="task":
             ident=bot.store.add_action("task",item["title"],db=db)
+            saved=bot.store.task_snapshot(ident,db=db)
+            if not saved or saved["status"]!="open" or saved["title"].casefold()!=item["title"].casefold() or saved["due"] is not None:
+                raise ValueError("I couldn’t verify the saved task. Nothing was committed.")
+            item={**item,"title":saved["title"]}
             repeat=f"Task #{ident} is already saved."
         elif item["due"]<=bot.store.clock():
             action="d"
             repeat="That time has passed. Tell me a new time; no reminder was set."
         else:
             ident=bot.store.add_reminder(item["title"],item["due"],db=db)
+            saved=db.execute("SELECT title,next_due,state FROM reminders WHERE owner=? AND id=?",
+                             (bot.store.owner,ident)).fetchone()
+            if not saved or saved["state"]!="active" or saved["title"].casefold()!=item["title"].casefold() or saved["next_due"]!=item["due"]:
+                raise ValueError("I couldn’t verify the saved reminder. Nothing was committed.")
+            item={**item,"title":saved["title"]}
             repeat=f"Reminder #{ident} is already set."
         if action in {"s","p"}:
             bot.state.put(LAST,{"title":item["title"],"expires":bot.store.clock()+RECENT_TTL},db)
