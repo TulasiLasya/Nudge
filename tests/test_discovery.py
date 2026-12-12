@@ -2,7 +2,7 @@ import tempfile
 import unittest
 from datetime import datetime, timezone
 from pathlib import Path
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 from xml.etree import ElementTree as ET
 
 from nudge.__main__ import config
@@ -45,6 +45,17 @@ TENTATIVE = ("FOSS Meetup", "https://organizer.example.org/meetup",
 
 
 class DiscoveryTest(unittest.TestCase):
+    def setUp(self):
+        # The CLI imports its runtime loader at invocation. Give that entry
+        # point a real, isolated config instead of reading the checkout.
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        private_fixture = Path(temp.name) / ".env"
+        loader = patch("nudge.__main__.config",
+                       side_effect=lambda: config(dotenv=private_fixture, environ={}))
+        loader.start()
+        self.addCleanup(loader.stop)
+
     def make_feed(self, *entries, **options):
         opener = Mock()
         opener.open.return_value = Response(FOSS_EVENTS, atom_fixture(*entries))
