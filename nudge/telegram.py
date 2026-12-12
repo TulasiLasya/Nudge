@@ -146,6 +146,11 @@ class Telegram:
                     lines.append(row["url"])
         return "\n".join(lines)
 
+    def briefing_replies(self, digest=None):
+        replies=self.texts(self.briefing(digest))
+        replies[0][1]["reply_markup"]=telegram_cards.briefing_keyboard(self)
+        return replies
+
     def message(self, body):
         if "card_action" in body:
             return telegram_cards.dispatch(self,body["card_action"])
@@ -180,7 +185,7 @@ class Telegram:
                               "Use /memories to see what is saved, /edit-memory to change it, "
                               "or /forget ID confirm to remove it.")
         if verb == "/briefing":
-            return self.texts(self.briefing())
+            return self.briefing_replies()
         if verb == "/agenda":
             from .connectors import ConnectorError, render
             agenda=self.briefing()
@@ -347,7 +352,7 @@ class Telegram:
             key="briefing:"+today
             digest=digest_rows(self)
             with self.store.db() as db:
-                for i,(method,data,blob) in enumerate(self.texts(self.briefing(digest))):
+                for i,(method,data,blob) in enumerate(self.briefing_replies(digest)):
                     self.state.enqueue(f"{key}:{i}",method,data,db,blob=blob)
                 note_digest(self,digest,db)
                 self.state.put("briefing-date",today,db)
@@ -477,7 +482,7 @@ def build(conf, db=None):
     usage=Usage.from_config(store,conf) if mode=="gemini" else None
     provider=Gemini(conf["GEMINI_API_KEY"],conf["GEMINI_MODEL"],usage=usage) if mode=="gemini" else None
     agent=Agent(store,provider,auto_memory=boolean(conf,"NUDGE_AUTO_MEMORY"),
-                share_context=boolean(conf,"NUDGE_SHARE_CONTEXT"))
+                share_context=boolean(conf,"NUDGE_SHARE_CONTEXT"),reply_format=telegram_cards.conversational)
     from .alerts import Alerts, selected
     from .connectors import Connectors
     from .media import Media

@@ -139,3 +139,29 @@ class MailWatcherTests(unittest.TestCase):
         self.assertIn("Academic email",pushes[0]["text"])
         self.assertNotIn("professor@",pushes[0]["text"])
         self.assertIn("Assignment deadline",self.bot.mail.view()["text"])
+
+    def test_owner_email_reminder_button_is_idempotent_even_after_restart(self):
+        self.bot.mail.scan("gmail")
+        self.mock.rows=[self.fixture("ordinary")]
+        self.now+=180
+        with patch("nudge.mail_triage.classify",side_effect=self.classification):
+            self.bot.mail.scan("gmail")
+        callback=self.bot.mail.view()["reply_markup"]["inline_keyboard"][0][-1]["callback_data"]
+        def tap(owner, n):
+            event={"update_id":n,"callback_query":{"id":f"cb{n}","from":{"id":owner,"is_bot":False},
+                "message":{"chat":{"id":OWNER,"type":"private"}},"data":callback}}
+            self.bot.state.receive([event],self.bot.authorized)
+            self.bot.process()
+        tap(999,1)
+        self.assertEqual(self.s.reminders(),[])
+        first=self.now
+        tap(OWNER,2)
+        self.now+=13
+        self.restart()
+        tap(OWNER,3)
+        reminders=self.s.reminders()
+        self.assertEqual(len(reminders),1)
+        self.assertGreaterEqual(reminders[0]["next_due"], first+1800)
+        self.assertNotIn("Private synthetic subject",reminders[0]["title"])
+        self.bot.deliver()
+        self.assertIn("No duplicate added",self.messages()[-1]["text"])

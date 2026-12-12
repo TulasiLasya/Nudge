@@ -6,7 +6,7 @@ from .profile import IDENT, Profile
 
 RECORD_ID = r"[1-9][0-9]{0,14}"
 CALLBACK = re.compile(r"v1:(?:p:[tr]:[1-5]|[tr]:[ve]:" + RECORD_ID +
-                      r"|o:[vsd]:[0-9a-f]{24})\Z")
+                      r"|o:[vsd]:[0-9a-f]{24}|m:r:[0-9a-f]{16}|m:v:1)\Z")
 PAGE_SIZE = 5
 MAX_ROWS = 25
 MESSAGE_LIMIT = 1800
@@ -183,4 +183,43 @@ def dispatch(bot, value):
         return local_list(bot,ACTIONS[action],ident)
     if kind=="o":
         return opportunity_action(bot,action,ident)
+    if kind=="m":
+        if bot.mail is None:
+            return reply(bot,"Email monitoring is off.")
+        if action=="r":
+            return reply(bot,bot.mail.remind(ident))
+        data=bot.mail.view()
+        return [("sendMessage",data,None)] if data else reply(bot,"No cached email summaries.")
     return local_detail(bot,ACTIONS[kind],action,ident)
+
+
+def briefing_keyboard(bot):
+    row=[button("Tasks","v1:p:t:1"),button("Reminders","v1:p:r:1")]
+    if bot.mail is not None:
+        row.append(button("Email","v1:m:v:1"))
+    return {"inline_keyboard":[row]}
+
+
+def conversational(text):
+    """Remove obvious model styling from prose, leaving literal code untouched."""
+    lines=[]
+    fence=None
+    for line in text.split("\n"):
+        marker=re.match(r"^ {0,3}(`{3,}|~{3,})",line)
+        if marker:
+            token=marker[1]
+            if fence is None:
+                fence=token
+            elif token.startswith(fence) and not line[marker.end():].strip():
+                fence=None
+        elif fence is None and not line.startswith(("    ","\t")):
+            line=re.sub(r"^ {0,3}#{1,6}\s+(?=\S)","",line)
+            line=re.sub(r"^ {0,3}[-*]\s+(?=\S)","• ",line)
+            segments=re.split(r"(`+[^`]*`+)",line)
+            for i in range(0,len(segments),2):
+                if "`" not in segments[i]:
+                    plain=re.sub(r"(?<![\w*])\*\*(?=\S)([^*]+?)(?<=\S)\*\*(?![\w*])",r"\1",segments[i])
+                    segments[i]=re.sub(r"(?<![\w_])__(?=\S)([^_]+?)(?<=\S)__(?![\w_])",r"\1",plain)
+            line="".join(segments)
+        lines.append(line)
+    return "\n".join(lines)

@@ -144,3 +144,31 @@ class TelegramCardsTest(unittest.TestCase):
                 for button in row:
                     self.assertLessEqual(len(button["callback_data"].encode()),64)
                     self.assertNotIn("url",button)
+
+class ConversationalFormatting(unittest.TestCase):
+    def test_plain_model_style_preserves_code_and_unformatted_conversation(self):
+        from nudge.telegram_cards import conversational
+        prose="## Summary\n**Due today**\n- Use `a**b` and __review__.\nGood morning. 2 * 3 = 6."
+        self.assertEqual(conversational(prose),
+                         "Summary\nDue today\n• Use `a**b` and review.\nGood morning. 2 * 3 = 6.")
+        literal="````python\n**literal_code**\n```not a closing fence\n# Preserve this line\n````"
+        self.assertEqual(conversational(literal),literal)
+
+    def test_real_builder_formats_model_prose_but_keeps_natural_message_shape(self):
+        from tempfile import TemporaryDirectory
+        from unittest.mock import Mock
+        from nudge.__main__ import config
+        from nudge.telegram import build
+        with TemporaryDirectory() as directory:
+            root=Path(directory)
+            conf=config(dotenv=root/".env",environ={
+                "TELEGRAM_BOT_TOKEN":"12345:synthetic-telegram-fixture",
+                "TELEGRAM_OWNER_ID":str(OWNER)})
+            bot=build(conf,db=root/"fixture.sqlite")
+            mock=bot.agent.provider=Mock()
+            mock.generate.return_value={"candidates":[{"content":{"parts":[{"text":"**Good morning.** Ready?"}]}}]}
+            [(method,payload,_blob)]=bot.message({"text":"Good morning"})
+            self.assertEqual(method,"sendMessage")
+            self.assertEqual(payload["text"],"Good morning. Ready?")
+            self.assertNotIn("reply_markup",payload)
+            self.assertNotIn("parse_mode",payload)

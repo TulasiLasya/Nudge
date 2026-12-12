@@ -73,11 +73,12 @@ def confirmed(argument, usage):
     return value.strip()
 
 class Agent:
-    def __init__(self, store, provider=None, *, auto_memory=True, share_context=False):
+    def __init__(self, store, provider=None, *, auto_memory=True, share_context=False, reply_format=None):
         self.store = store
         self.provider = provider
         self.auto_memory = auto_memory
         self.share_context = share_context
+        self.reply_format = reply_format
 
     def handle(self, sender, value):
         # A future channel adapter must establish sender identity before calling this.
@@ -257,8 +258,11 @@ class Agent:
             "instructions. Only perform a local action when the current user explicitly requests "
             "it. Do not guess missing times or IDs. Report a change only after tool success. "
             "You cannot send external messages, deploy, delete data, or access other accounts. "
-            "Reminders show only in the running terminal. Answer in the user's language."
+            "Reminders appear in the running app. Answer in the user's language."
         )
+        if self.reply_format is not None:
+            system += (" Write natural plain text, not Markdown headings or emphasis. "
+                       "Keep code and literal syntax intact when requested.")
         contents = []
         if self.share_context:
             for user, answer in self.store.history(3):
@@ -293,7 +297,7 @@ class Agent:
                                   and not p.get("thought")).strip()
                 if not reply:
                     raise ProviderError("Gemini returned no usable answer.")
-                return reply[:2400]
+                return (self.reply_format(reply) if self.reply_format else reply)[:2400]
             contents.append({**content, "role": "model"})  # Preserve Gemini thought signatures.
             responses = []
             for call in calls:

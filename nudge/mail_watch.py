@@ -1,6 +1,7 @@
 """Opt-in, read-only receipt monitoring with a bounded private summary cache."""
 import json
 import re
+from math import ceil
 from collections.abc import Mapping
 from hashlib import sha256
 
@@ -164,8 +165,13 @@ class MailWatch:
 
     def buttons(self, rows):
         # The classifier validates links against source-specific account hosts.
-        keyboard=[[{"text":f"Open {SOURCES[source]} email {index}","url":card["url"]}]
-                  for index,(_,source,card) in enumerate(rows,1) if card.get("url")]
+        keyboard=[]
+        for index,(ident,source,card) in enumerate(rows,1):
+            buttons=[]
+            if card.get("url"):
+                buttons.append({"text":f"Open {SOURCES[source]} email {index}","url":card["url"]})
+            buttons.append({"text":f"Remind in 30m · {index}","callback_data":f"v1:m:r:{ident}"})
+            keyboard.append(buttons)
         return {"inline_keyboard":keyboard} if keyboard else None
 
     def ranked(self, db, *, unseen=False, max_age=MAX_AGE, limit=MAX_DIGEST):
@@ -244,3 +250,31 @@ class MailWatch:
                 feedback[key]=setting
             self.state.put("mail-feedback",dict(list(feedback.items())[-MAX_FEEDBACK:]),db)
         return f"Saved local email priority: {setting}. This does not change your mailbox."
+
+
+    def remind(self, ident):
+        """The explicit owner button adds at most one local reminder per cached mail."""
+        if not KEY.fullmatch(ident):
+            raise ValueError("That email button is no longer available.")
+        now=self.s.clock()
+        placeholders=",".join("?"*len(self.sources))
+        due=60*ceil((now+1800)/60)
+        with self.s.db() as db:
+            db.execute("BEGIN IMMEDIATE")
+            row=db.execute(f"SELECT payload FROM tg_mail WHERE ns=? AND id=? AND received>=? "
+                           f"AND source IN ({placeholders}) AND payload IS NOT NULL",
+                           (self.state.ns,ident,now-MAX_AGE,*self.sources)).fetchone()
+            if not row:
+                raise ValueError("That email summary is no longer cached. Use /email for current summaries.")
+            card=json.loads(row[0])
+            feedback=self.state.get("mail-feedback",{},db)
+            if card["category"]=="promotion" or feedback.get(card["sender_key"])=="mute":
+                raise ValueError("That email summary is no longer in your active view.")
+            known=self.state.get("mail-reminders",{},db)
+            if ident in known:
+                return f"Already created local reminder #{known[ident]} for this email. No duplicate added."
+            label=LABELS.get(card["category"],"selected")
+            saved=self.s.add_reminder(f"Check {label.lower()} email [{ident}]",due,db=db)
+            known[ident]=saved
+            self.state.put("mail-reminders",dict(list(known.items())[-MAX_ROWS:]),db)
+        return f"Local reminder #{saved} saved for {self.s.display(due)}. Your mailbox was not changed."

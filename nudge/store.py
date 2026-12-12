@@ -221,20 +221,22 @@ class Store:
             return bool(db.execute("DELETE FROM actions WHERE owner=? AND kind=? AND id=?",
                                    (self.owner, kind, as_id(ident))).rowcount)
 
-    def add_reminder(self, title, due, repeat="once"):
+    def add_reminder(self, title, due, repeat="once", *, db=None):
         title = clean(title)
         if repeat not in {"once", "daily", "weekly"}:
             raise ValueError("Repeat must be once, daily, or weekly.")
         if due <= self.clock():
             raise ValueError("Choose a future time.")
-        with self.db() as db:
-            db.execute("INSERT OR IGNORE INTO reminders(owner,title,norm,first_due,next_due,repeat) "
-                       "VALUES(?,?,?,?,?,?)", (self.owner, title, title.casefold(), due, due, repeat))
-            row = db.execute("SELECT id,state FROM reminders WHERE owner=? AND norm=? AND first_due=? "
-                             "AND repeat=?", (self.owner, title.casefold(), due, repeat)).fetchone()
-            if row["state"] == "cancelled":
-                raise ValueError("An identical reminder was cancelled. Choose a different time or title.")
-            return row["id"]
+        if db is None:
+            with self.db() as conn:
+                return self.add_reminder(title,due,repeat,db=conn)
+        db.execute("INSERT OR IGNORE INTO reminders(owner,title,norm,first_due,next_due,repeat) "
+                   "VALUES(?,?,?,?,?,?)", (self.owner, title, title.casefold(), due, due, repeat))
+        row = db.execute("SELECT id,state FROM reminders WHERE owner=? AND norm=? AND first_due=? "
+                         "AND repeat=?", (self.owner, title.casefold(), due, repeat)).fetchone()
+        if row["state"] == "cancelled":
+            raise ValueError("An identical reminder was cancelled. Choose a different time or title.")
+        return row["id"]
 
     def reminders(self, limit=25):
         with self.db() as db:
