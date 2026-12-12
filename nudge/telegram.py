@@ -134,7 +134,7 @@ class Telegram:
         if digest:
             lines += ["\nOpportunity recommendations (confirm with organizer):"]
             for row in digest:
-                lines.append(f'• {row["title"]} · {self.store.display(row["due"])}')
+                lines.append(f'• {row["title"]} · {self.store.display(row["due"])} [ID {row["id"]}]')
                 if row["url"]:
                     lines.append(row["url"])
         return "\n".join(lines)
