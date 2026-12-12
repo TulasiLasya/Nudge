@@ -318,6 +318,7 @@ class Connectors:
             if isinstance(labels, list) and ("SPAM" in labels or "TRASH" in labels):
                 truncated = True
                 continue
+            row["is_unread"] = isinstance(labels, list) and "UNREAD" in labels
             output.append(row)
         output.sort(key=lambda row: (-row["received_epoch"], row["id"]))
         return output, truncated
