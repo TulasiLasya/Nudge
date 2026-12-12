@@ -16,6 +16,7 @@ from zoneinfo import ZoneInfoNotFoundError
 
 
 from .__main__ import boolean, config
+from .briefing import MODE, digest_rows, known_deadlines, note_digest
 from .agent import Agent
 from .gemini import Gemini, ProviderError
 from .health import Heartbeat
@@ -107,7 +108,7 @@ class Telegram:
         moment, minute = now_minute(self.store)
         return moment, minute, in_quiet(minute,self.state.get("quiet"))
 
-    def briefing(self):
+    def briefing(self, digest=None):
         dt,_,_ = self.notifications()
         tasks = [x for x in self.store.actions("task") if x["status"] == "open"][:6]
         goals = [x for x in self.store.actions("goal") if x["status"] == "open"][:3]
@@ -125,6 +126,17 @@ class Telegram:
             lines += ["\nGoals:"] + [x["title"] for x in goals]
         if rems:
             lines += ["\nNext reminders:"] + [f'{self.store.display(x["next_due"])} · {x["title"]}' for x in rems]
+        deadlines=known_deadlines(self.store)
+        if deadlines:
+            lines += ["\nDue in the next 48 hours:"]+deadlines
+        if digest is None:
+            digest=digest_rows(self)
+        if digest:
+            lines += ["\nOpportunity recommendations (confirm with organizer):"]
+            for row in digest:
+                lines.append(f'• {row["title"]} · {self.store.display(row["due"])}')
+                if row["url"]:
+                    lines.append(row["url"])
         return "\n".join(lines)
 
     def message(self, body):
@@ -144,7 +156,7 @@ class Telegram:
             return self.texts("Nudge is connected to this private chat. Try /task Read DAA or /help.", True)
         if verb == "/help":
             return self.texts("Telegram: /briefing, /agenda, /briefing_time HH:MM|off, /quiet HH:MM HH:MM|off,\n"
-                              "/memory_status, /source NAME, /opportunities, /opportunity_topics, /draft SUBJECT | POINTS, "
+                              "/memory_status, /source NAME, /opportunities, /opportunity_topics, /opportunity_alerts, /draft SUBJECT | POINTS, "
                               "/say TEXT and /status. Local Nudge commands also work.\n\n"
                               + self.agent.command("/help"))
         if verb == "/memory_status" or RECALL.match(value):
@@ -217,6 +229,15 @@ class Telegram:
                 return self.texts(draft_reply(subj.strip(),points.strip()))
             except ConnectorError as error:
                 return self.texts(str(error))
+        if verb=="/opportunity_alerts":
+            if arg:
+                mode=arg.casefold()
+                if mode not in {"off","classic","smart"}:
+                    raise ValueError("Use /opportunity_alerts smart|classic|off.")
+                self.state.put(MODE, mode)
+            mode=self.state.get(MODE,"classic")
+            extra="" if self.watch_opportunities else " The background opportunity watcher is disabled in configuration."
+            return self.texts(f"Opportunity alerts: {mode}."+extra)
         if verb=="/opportunity_topics":
             from .discovery import phrases
             if len(arg)>900:
@@ -287,9 +308,11 @@ class Telegram:
                 and self.state.get("briefing-date") != today):
             # Only the current date is queued; no flood of old briefings on restart.
             key="briefing:"+today
+            digest=digest_rows(self)
             with self.store.db() as db:
-                for i,(method,data,blob) in enumerate(self.texts(self.briefing())):
+                for i,(method,data,blob) in enumerate(self.texts(self.briefing(digest))):
                     self.state.enqueue(f"{key}:{i}",method,data,db,blob=blob)
+                note_digest(self,digest,db)
                 self.state.put("briefing-date",today,db)
 
     def deliver(self):

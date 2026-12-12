@@ -3,6 +3,7 @@ from datetime import datetime, timezone
 from hashlib import sha256
 
 from .connectors import ConnectorError, render
+from .briefing import MODE, scan_smart
 from .discovery import explicit_deadline, key as title_key
 
 SOURCES={"gmail","outlook","github","calendar","drive"}
@@ -66,6 +67,12 @@ class Alerts:
             return
         state.put(key,now+self.interval)  # do not hammer expired tokens or quotas
         if source=="opportunities":
+            mode=state.get(MODE,"classic")
+            if mode=="off":
+                return
+            if mode=="smart":
+                scan_smart(self.bot,self.opportunity_candidates(require_deadline=True))
+                return
             queued=0
             for ident,text in self.opportunity_cards(require_deadline=True):
                 queued+=state.enqueue("opportunity:"+ident,"sendMessage",
