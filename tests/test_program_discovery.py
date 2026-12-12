@@ -2,6 +2,9 @@ import unittest
 from datetime import datetime, timezone
 from unittest.mock import Mock, patch
 
+import tempfile
+from pathlib import Path
+
 from nudge.__main__ import config
 from nudge.discovery import FOSS_EVENTS
 from nudge.opportunities import MAX_BYTES, OpportunityFeed, endpoint
@@ -76,8 +79,10 @@ class OfficialProgramDiscoveryTest(unittest.TestCase):
             parse_atcoder(b"<html>maintenance</html>", endpoint, NOW)
 
     def test_whitelist_and_backward_compatibility(self):
-        conf = config(environ={"NUDGE_DISCOVERY_FOSS":"1",
-                               "NUDGE_DISCOVERY_SOURCES":"gsoc,atcoder,foss,gsoc"})
+        with tempfile.TemporaryDirectory() as directory:
+            conf = config(dotenv=Path(directory) / ".env",
+                          environ={"NUDGE_DISCOVERY_FOSS":"1",
+                                   "NUDGE_DISCOVERY_SOURCES":"gsoc,atcoder,foss,gsoc"})
         self.assertEqual(OpportunityFeed.from_config(conf).feeds, (FOSS_EVENTS, GSOC_TIMELINE, ATCODER_CONTESTS))
         with self.assertRaisesRegex(ValueError, "accepts"):
             OpportunityFeed(sources=("https://arbitrary.example.net",))

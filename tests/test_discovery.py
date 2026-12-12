@@ -70,11 +70,25 @@ class DiscoveryTest(unittest.TestCase):
 
     def test_default_is_no_network_and_config_keys_are_loaded(self):
         opener = Mock()
-        inactive = OpportunityFeed.from_config(config(environ={}), opener=opener)
-        self.assertEqual(inactive.fetch(NOW), [])
-        opener.open.assert_not_called()
-        conf = config(environ={"NUDGE_DISCOVERY_FOSS":"1", "NUDGE_OPPORTUNITY_TOPICS":"Kerala"})
-        self.assertEqual(OpportunityFeed.from_config(conf).feeds, (FOSS_EVENTS,))
+        opener.open.side_effect = AssertionError("Default discovery must not attempt network access.")
+        with tempfile.TemporaryDirectory() as directory:
+            missing_dotenv = Path(directory) / ".env"
+            inactive = OpportunityFeed.from_config(config(dotenv=missing_dotenv, environ={}), opener=opener)
+            self.assertEqual(inactive.fetch(NOW), [])
+            opener.open.assert_not_called()
+            conf = config(dotenv=missing_dotenv,
+                          environ={"NUDGE_DISCOVERY_FOSS":"1", "NUDGE_OPPORTUNITY_TOPICS":"Kerala"})
+            self.assertEqual(OpportunityFeed.from_config(conf).feeds, (FOSS_EVENTS,))
+
+    def test_dotenv_and_environment_inputs_are_explicit(self):
+        with tempfile.TemporaryDirectory() as directory:
+            dotenv = Path(directory) / ".env"
+            dotenv.write_text("NUDGE_DISCOVERY_FOSS=1\nNUDGE_DISCOVERY_SOURCES=gsoc\n", encoding="utf-8")
+            # An empty injected environment still allows the selected file to supply values.
+            self.assertEqual(len(OpportunityFeed.from_config(config(dotenv=dotenv, environ={})).feeds), 2)
+            # Explicit environment values take precedence over the selected file.
+            override = {"NUDGE_DISCOVERY_FOSS":"0", "NUDGE_DISCOVERY_SOURCES":""}
+            self.assertEqual(OpportunityFeed.from_config(config(dotenv=dotenv, environ=override)).feeds, ())
 
     def test_cache_filters_past_and_distinguishes_start_from_deadline(self):
         feed, opener = self.make_feed(DEADLINED, TENTATIVE, ("Expired", TENTATIVE[1], PAST, ""))
