@@ -178,16 +178,19 @@ class Store:
         with self.db() as db:
             db.execute("DELETE FROM turns WHERE owner=?", (self.owner,))
 
-    def add_action(self, kind, title, due=None):
+    def add_action(self, kind, title, due=None, *, db=None):
+        if db is None:
+            with self.db() as db:
+                db.execute("BEGIN IMMEDIATE")
+                return self.add_action(kind, title, due, db=db)
         title = clean(title)
-        with self.db() as db:
-            existing = db.execute("SELECT id FROM actions WHERE owner=? AND kind=? "
-                                  "AND title=? COLLATE NOCASE AND due IS ? AND status='open'",
-                                  (self.owner, kind, title, due)).fetchone()
-            if existing:
-                return existing[0]
-            return db.execute("INSERT INTO actions(owner,kind,title,due) VALUES(?,?,?,?)",
-                              (self.owner, kind, title, due)).lastrowid
+        existing = db.execute("SELECT id FROM actions WHERE owner=? AND kind=? "
+                              "AND title=? COLLATE NOCASE AND due IS ? AND status='open'",
+                              (self.owner, kind, title, due)).fetchone()
+        if existing:
+            return existing[0]
+        return db.execute("INSERT INTO actions(owner,kind,title,due) VALUES(?,?,?,?)",
+                          (self.owner, kind, title, due)).lastrowid
 
     def actions(self, kind, limit=25):
         with self.db() as db:

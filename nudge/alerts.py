@@ -5,7 +5,8 @@ from hashlib import sha256
 from .connectors import ConnectorError, render
 from .briefing import MODE, scan_smart
 from .discovery import explicit_deadline, key as title_key
-from .profile import Profile, ranked
+from .profile import FEEDBACK_KEY, IDENT, Profile, ranked
+from .shortlist import remember
 
 SOURCES={"gmail","outlook","github","calendar","drive"}
 WATCHABLE=SOURCES-{"drive"}
@@ -69,6 +70,7 @@ class Alerts:
                 text+="\nWhy shown: "+"; ".join(reasons)+"."
             text+=f'\nID: {r["id"]}'
             cards.append((r,text))
+        remember(self.bot.state, (row for row, _ in cards), IDENT.fullmatch, FEEDBACK_KEY)
         return cards
 
     def email_deadline_hint(self, row, now, tasks):

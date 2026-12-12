@@ -43,3 +43,30 @@ Use `/opportunity_feedback` to list saved and dismissed IDs,
 `/opportunity_feedback reset confirm` to clear all feedback. The 100 most
 recent explicit feedback entries are kept. Neither clearing command resets
 delivery history, and entries are not a permanent archive of closed listings.
+
+## Saved shortlist and local follow-through
+
+After you see a card, send `/opportunity_save ID` and then
+`/opportunity_shortlist`. Use `/opportunity_shortlist 2` for older saved
+entries if the list has a second page. A saved card can show its title,
+source link and last listed date even when the feed is unavailable. These
+are cached details, not a live availability or eligibility check. An ID
+saved before this feature gains details only if Nudge sees the same
+version again.
+
+Use `/opportunity_track ID` to create a Nudge task with the saved card's
+listed cutoff. Nudge requires a source link, a snapshot from the previous
+seven days, and an exact, future cutoff with a time zone. Date-only,
+missing, elapsed and stale deadlines do not create tasks. Verify the listed
+cutoff and eligibility at the source; Nudge does not apply to opportunities,
+add events to a calendar, or schedule a reminder with this command.
+The task appears in `/tasks` and `/briefing`; you can edit its date manually
+or add a separate reminder if you choose.
+
+Repeating the tracking command reuses the linked task. Nudge keeps at most
+100 recent version links and 40 recent card previews. Unsave/dismiss removes
+the card from the shortlist but does not delete its existing task. Clearing
+feedback similarly leaves tasks and track links alone; these are local
+records in SQLite, not synchronized with a service. A new deadline can
+produce a different version ID; existing task dates are never silently
+changed.

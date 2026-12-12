@@ -4,6 +4,7 @@ from datetime import datetime
 
 from .discovery import has_phrase
 from .store import clean, is_sensitive
+from . import shortlist
 
 FIELDS = ("interests", "skills", "goals", "preferences", "availability")
 WEIGHTS = {"interests": 3, "skills": 2, "goals": 4, "preferences": 3}
@@ -77,6 +78,7 @@ class Profile:
             if len(feedback) > MAX_FEEDBACK:
                 feedback.pop(next(iter(feedback)))
             self.state.put(FEEDBACK_KEY, feedback, db)
+            shortlist.apply_feedback(self.state, ident, feedback, db)
 
     def view(self):
         values = self.values()
@@ -98,9 +100,18 @@ class Profile:
 
 def dispatch(state, verb, arg):
     """Return None for unrelated commands; caller already enforces owner access."""
-    if verb not in {"/profile", "/opportunity_save", "/opportunity_dismiss", "/opportunity_feedback"}:
+    if verb not in {"/profile", "/opportunity_save", "/opportunity_dismiss", "/opportunity_feedback",
+                   "/opportunity_shortlist", "/opportunity_track"}:
         return None
     profile = Profile(state)
+    if verb == "/opportunity_shortlist":
+        if arg and not re.fullmatch(r"[0-9]{1,2}", arg):
+            raise ValueError("Use /opportunity_shortlist or /opportunity_shortlist PAGE.")
+        return shortlist.show(state, profile.feedback(), int(arg or "1"))
+    if verb == "/opportunity_track":
+        if not IDENT.fullmatch(arg):
+            raise ValueError("Use the 24-character ID shown in /opportunity_shortlist.")
+        return shortlist.track(state, arg, FEEDBACK_KEY)
     if verb == "/profile":
         if not arg:
             return profile.view()
@@ -114,7 +125,10 @@ def dispatch(state, verb, arg):
         if not arg:
             return profile.list_feedback()
         if arg == "reset confirm":
-            state.put(FEEDBACK_KEY, {})
+            with state.s.db() as db:
+                db.execute("BEGIN IMMEDIATE")
+                state.put(FEEDBACK_KEY, {}, db)
+                state.put(shortlist.SAVED, {}, db)
             return "Opportunity feedback cleared. Profile and delivery history are unchanged."
         if arg.startswith("clear "):
             profile.set_feedback(arg[6:].strip(), None)

@@ -157,7 +157,8 @@ class Telegram:
         if verb == "/help":
             return self.texts("Telegram: /briefing, /agenda, /briefing_time HH:MM|off, /quiet HH:MM HH:MM|off,\n"
                               "/memory_status, /source NAME, /review [APPS], /opportunities, /opportunity_topics, /opportunity_alerts, "
-                              "/profile, /opportunity_save ID, /opportunity_dismiss ID, /opportunity_feedback, /draft SUBJECT | POINTS, "
+                              "/profile, /opportunity_save ID, /opportunity_dismiss ID, /opportunity_feedback, "
+                              "/opportunity_shortlist, /opportunity_track ID, /draft SUBJECT | POINTS, "
                               "/say TEXT and /status. Local Nudge commands also work.\n\n"
                               + self.agent.command("/help"))
         if verb == "/memory_status" or RECALL.match(value):
