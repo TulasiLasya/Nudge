@@ -24,6 +24,7 @@ from .locking import single_worker
 from .usage import Usage
 from .store import Store
 from .telegram_api import BotAPI, BotError
+from . import telegram_cards
 from .telegram_state import State
 
 LOG = logging.getLogger("nudge.telegram")
@@ -94,9 +95,13 @@ class Telegram:
             return None
         if isinstance(callback,dict):
             data, ident = callback.get("data"), callback.get("id")
-            if data not in ("tasks","reminders","memories","briefing") or not isinstance(ident,str):
+            if not isinstance(ident,str) or not 1 <= len(ident) <= 128:
                 return None
-            return {"text":"/"+data,"callback":ident}
+            if data in ("tasks","reminders","memories","briefing"):
+                return {"text":"/"+data,"callback":ident}
+            if telegram_cards.valid_callback(data):
+                return {"card_action":data,"callback":ident}
+            return None
         body = {key:msg[key] for key in ("text","caption","voice","photo","document") if key in msg}
         return body or None
 
@@ -142,6 +147,8 @@ class Telegram:
         return "\n".join(lines)
 
     def message(self, body):
+        if "card_action" in body:
+            return telegram_cards.dispatch(self,body["card_action"])
         if any(k in body for k in ("voice","photo","document")):
             if self.media is None:
                 return self.texts("Attachment analysis is off. Send text or enable NUDGE_TELEGRAM_MEDIA.")
@@ -163,6 +170,8 @@ class Telegram:
                               "/opportunity_shortlist, /opportunity_track ID, /draft SUBJECT | POINTS, "
                               "/say TEXT and /status. Local Nudge commands also work.\n\n"
                               + self.agent.command("/help"))
+        if verb in {"/tasks","/reminders"}:
+            return telegram_cards.local_list(self,verb[1:-1],arg)
         if verb == "/memory_status" or RECALL.match(value):
             count = len(self.store.memories(limit=500))
             shared = "on" if self.agent.share_context else "off"
@@ -289,11 +298,7 @@ class Telegram:
             if not self.alerts or not self.alerts.feed.feeds:
                 return self.texts("No trusted feeds configured. See docs/PROACTIVE-DISCOVERY.md.")
             cards=self.alerts.opportunity_cards()[:5]
-            reply="\n\n".join(msg for _,msg in cards) or "No matching upcoming opportunities."
-            if self.alerts.feed.errors:
-                warning="One or more configured sources could not be checked."
-                reply=reply+"\n"+warning if cards else warning+" Upcoming opportunities could not be verified."
-            return self.texts(reply)
+            return telegram_cards.opportunities(self,cards,self.alerts.feed.errors)
         if verb in {"/edit_memory","/clear_history"}:
             value=verb.replace("_","-")+(" "+arg if arg else "")
         # Keep the Phase 1 logical owner and existing data, not a fresh Telegram-only identity.
@@ -330,8 +335,7 @@ class Telegram:
         moment,minute,quiet = self.notifications()
         def enqueue(db,row):
             key=f'reminder:{row["id"]}:{row["next_due"]:.6f}'
-            text=f'Reminder #{row["id"]}: {row["title"]}\nDue {self.store.display(row["next_due"])}'
-            self.state.enqueue(key,"sendMessage",{"chat_id":self.owner_id,"text":text},db)
+            self.state.enqueue(key,"sendMessage",telegram_cards.reminder_notice(self,row),db)
         self.store.claim_due(enqueue)
         if self.mail is not None:
             self.mail.digest()

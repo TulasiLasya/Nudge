@@ -81,6 +81,11 @@ def remember(state, rows, is_id, feedback_key):
             state.put(SAVED, shortlist, db)
 
 
+def recent_card(state, ident, db=None):
+    row = state.get(RECENT, {}, db).get(ident)
+    return row if row and 0 <= state.s.clock() - row["seen"] <= MAX_AGE else None
+
+
 def apply_feedback(state, ident, current, db):
     """Sync cached card metadata in the same write as existing explicit feedback."""
     shortlist = state.get(SAVED, {}, db)

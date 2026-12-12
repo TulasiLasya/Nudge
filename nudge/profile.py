@@ -66,11 +66,13 @@ class Profile:
                 values[field] = value
             self.state.put(PROFILE_KEY, values, db)
 
-    def set_feedback(self, ident, status):
+    def set_feedback(self, ident, status, *, require_recent=False):
         if not IDENT.fullmatch(ident):
             raise ValueError("Use the 24-character ID shown on an opportunity card.")
         with self.state.s.db() as db:
             db.execute("BEGIN IMMEDIATE")
+            if require_recent and shortlist.recent_card(self.state, ident, db) is None:
+                raise ValueError("This card is no longer available. Refresh /opportunities.")
             feedback = self.state.get(FEEDBACK_KEY, {}, db)
             feedback.pop(ident, None)
             if status is not None:
