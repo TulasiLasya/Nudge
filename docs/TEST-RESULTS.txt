@@ -1,3 +1,15 @@
+test_calendar_reports_only_timed_opaque_conflicts (test_connectors.AdapterTests.test_calendar_reports_only_timed_opaque_conflicts) ... ok
+test_drive_preview_explicit_files (test_connectors.AdapterTests.test_drive_preview_explicit_files) ... ok
+test_github_reviews_checks_and_issue (test_connectors.AdapterTests.test_github_reviews_checks_and_issue) ... ok
+test_gmail_limited_read_no_payload_forwarding (test_connectors.AdapterTests.test_gmail_limited_read_no_payload_forwarding) ... ok
+test_local_draft (test_connectors.AdapterTests.test_local_draft) ... ok
+test_outlook_sanitizes_links_and_html (test_connectors.AdapterTests.test_outlook_sanitizes_links_and_html) ... ok
+test_transport_error_does_not_expose_token_or_body (test_connectors.AdapterTests.test_transport_error_does_not_expose_token_or_body) ... ok
+test_unconfigured_or_bad_id_never_sends_request (test_connectors.AdapterTests.test_unconfigured_or_bad_id_never_sends_request) ... ok
+test_local_login_uses_pkce_state_and_mock_token_endpoint (test_connectors.OAuthTests.test_local_login_uses_pkce_state_and_mock_token_endpoint) ... ok
+test_missing_credentials_gives_local_setup_instructions (test_connectors.OAuthTests.test_missing_credentials_gives_local_setup_instructions) ... ok
+test_nonprivate_cache_is_rejected (test_connectors.OAuthTests.test_nonprivate_cache_is_rejected) ... ok
+test_private_cache_reuse_and_scope_specific_refresh (test_connectors.OAuthTests.test_private_cache_reuse_and_scope_specific_refresh) ... ok
 test_automatic_capture_and_duplicate (test_nudge.StoreTest.test_automatic_capture_and_duplicate) ... ok
 test_automatic_capture_can_be_disabled (test_nudge.StoreTest.test_automatic_capture_can_be_disabled) ... ok
 test_concurrent_claim_does_not_duplicate (test_nudge.StoreTest.test_concurrent_claim_does_not_duplicate) ... ok
@@ -30,8 +42,40 @@ test_missing_real_key_has_safe_error (test_nudge.TerminalTest.test_missing_real_
 test_terminal_restart_smoke (test_nudge.TerminalTest.test_terminal_restart_smoke) ... ok
 test_429_403_network_and_invalid_json_are_sanitized (test_nudge.TransportTest.test_429_403_network_and_invalid_json_are_sanitized) ... ok
 test_https_json_request_without_key_in_url (test_nudge.TransportTest.test_https_json_request_without_key_in_url) ... ok
+test_bad_feed_does_not_block_other_sources (test_opportunities.OpportunityTests.test_bad_feed_does_not_block_other_sources) ... ok
+test_disabled_means_no_network (test_opportunities.OpportunityTests.test_disabled_means_no_network) ... ok
+test_explicit_secondary_application_host (test_opportunities.OpportunityTests.test_explicit_secondary_application_host) ... ok
+test_normalizes_sorts_filters_and_deduplicates (test_opportunities.OpportunityTests.test_normalizes_sorts_filters_and_deduplicates) ... ok
+test_oversized_payload_and_error_sanitization (test_opportunities.OpportunityTests.test_oversized_payload_and_error_sanitization) ... ok
+test_public_resolution_fails_closed_on_mixed_answers (test_opportunities.OpportunityTests.test_public_resolution_fails_closed_on_mixed_answers) ... ok
+test_rejects_untrusted_endpoint_shapes (test_opportunities.OpportunityTests.test_rejects_untrusted_endpoint_shapes) ... ok
+test_429_is_retried_and_uncertain_is_not (test_telegram.TelegramTest.test_429_is_retried_and_uncertain_is_not) ... uncertain Telegram delivery (status 0)
+ok
+test_authorized_callback (test_telegram.TelegramTest.test_authorized_callback) ... ok
+test_briefing_one_per_day (test_telegram.TelegramTest.test_briefing_one_per_day) ... ok
+test_db_lock (test_telegram.TelegramTest.test_db_lock) ... ok
+test_duplicate_update_never_replays (test_telegram.TelegramTest.test_duplicate_update_never_replays) ... ok
+test_poll_text_then_restart_preserves_terminal_memory (test_telegram.TelegramTest.test_poll_text_then_restart_preserves_terminal_memory) ... ok
+test_private_owner_required (test_telegram.TelegramTest.test_private_owner_required) ... ok
+test_quiet_delays_reminder_not_reply (test_telegram.TelegramTest.test_quiet_delays_reminder_not_reply) ... ok
+test_recall_phrase_never_calls_model (test_telegram.TelegramTest.test_recall_phrase_never_calls_model) ... ok
+test_reminder_survives_restart_in_outbox (test_telegram.TelegramTest.test_reminder_survives_restart_in_outbox) ... ok
+test_reminder_transaction_rolls_back_if_enqueue_errors (test_telegram.TelegramTest.test_reminder_transaction_rolls_back_if_enqueue_errors) ... ok
+test_fixed_origin_and_json (test_telegram.TransportTest.test_fixed_origin_and_json) ... ok
+test_sanitized_rate_limit (test_telegram.TransportTest.test_sanitized_rate_limit) ... ok
+test_connector_error_does_not_spam (test_telegram_advanced.AdvancedTest.test_connector_error_does_not_spam) ... ok
+test_loopback_webhook_checks_secret_and_dedupes (test_telegram_advanced.AdvancedTest.test_loopback_webhook_checks_secret_and_dedupes) ... ok
+test_media_defaults_off_and_unauthorized_is_never_downloaded (test_telegram_advanced.AdvancedTest.test_media_defaults_off_and_unauthorized_is_never_downloaded) ... ok
+test_opportunity_batch_advances_past_deduped_entries (test_telegram_advanced.AdvancedTest.test_opportunity_batch_advances_past_deduped_entries) ... ok
+test_pdf_summary_with_no_mutation_tools (test_telegram_advanced.AdvancedTest.test_pdf_summary_with_no_mutation_tools) ... ok
+test_real_local_pcm_to_opus_conversion (test_telegram_advanced.AdvancedTest.test_real_local_pcm_to_opus_conversion) ... ok
+test_text_attachments_with_secret_like_values_never_go_to_provider (test_telegram_advanced.AdvancedTest.test_text_attachments_with_secret_like_values_never_go_to_provider) ... ok
+test_user_can_preview_source_but_invalid_draft_does_not_abort (test_telegram_advanced.AdvancedTest.test_user_can_preview_source_but_invalid_draft_does_not_abort) ... ok
+test_voice_input_and_explicit_speech (test_telegram_advanced.AdvancedTest.test_voice_input_and_explicit_speech) ... ok
+test_watch_seeds_existing_then_pushes_one_new_notice_without_body (test_telegram_advanced.AdvancedTest.test_watch_seeds_existing_then_pushes_one_new_notice_without_body) ... ok
+test_wrong_mime_and_oversized_attachments (test_telegram_advanced.AdvancedTest.test_wrong_mime_and_oversized_attachments) ... ok
 
 ----------------------------------------------------------------------
-Ran 32 tests in 2.460s
+Ran 75 tests in 3.081s
 
 OK

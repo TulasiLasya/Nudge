@@ -10,6 +10,8 @@ import sqlite3
 import time
 from contextlib import contextmanager
 from datetime import datetime
+from threading import Event, Thread
+from urllib.parse import urlsplit
 
 import fcntl
 
@@ -29,7 +31,9 @@ MENU = {"inline_keyboard": [
 COMMANDS = [
     ("start","Open the private menu"), ("tasks","List tasks"), ("reminders","List reminders"),
     ("memories","View saved memories"), ("memory_status","See what is local or shared"),
-    ("briefing","Show a local briefing"), ("help","Show commands"), ("status","Check delivery status"),
+    ("briefing","Show a local briefing"), ("source","Preview a connected application"),
+    ("opportunities","List upcoming dates from trusted feeds"), ("help","Show commands"),
+    ("status","Check delivery status"),
 ]
 RECALL = re.compile(r"^(?:do you remember anything|what (?:do you remember|did i tell you)|"
                     r"what do you know about me)\b", re.I)
@@ -60,6 +64,8 @@ class Telegram:
         self.store, self.agent, self.api, self.owner_id = store,agent,api,owner_id
         self.state = State(store, f"{namespace}:{owner_id}")
         self.sleep = time.sleep
+        self.media = self.connectors = self.alerts = None
+        self.watch_opportunities = False
 
     def authorized(self, update):
         """Require the configured person in a private one-to-one chat, including callbacks."""
@@ -109,6 +115,10 @@ class Telegram:
         return "\n".join(lines)
 
     def message(self, body):
+        if any(k in body for k in ("voice","photo","document")):
+            if self.media is None:
+                return self.texts("Attachment analysis is off. Send text or enable NUDGE_TELEGRAM_MEDIA.")
+            return self.texts(self.media.interpret(body))
         value = body.get("text","")
         if not isinstance(value,str):
             return self.texts("Unsupported update.")
@@ -121,7 +131,8 @@ class Telegram:
             return self.texts("Nudge is connected to this private chat. Try /task Read DAA or /help.", True)
         if verb == "/help":
             return self.texts("Telegram: /briefing, /briefing_time HH:MM|off, /quiet HH:MM HH:MM|off,\n"
-                              "/memory_status and /status. All local Nudge commands also work.\n\n"
+                              "/memory_status, /source NAME, /opportunities, /draft SUBJECT | POINTS, "
+                              "/say TEXT and /status. Local Nudge commands also work.\n\n"
                               + self.agent.command("/help"))
         if verb == "/memory_status" or RECALL.match(value):
             count = len(self.store.memories(limit=500))
@@ -153,6 +164,35 @@ class Telegram:
             return self.texts("Delivery queue: " + ", ".join(f"{k} {issues.get(k,0)}"
                               for k in ("queued","failed","uncertain","interrupted")) +
                               ". Uncertain sends aren't repeated automatically. If an earlier command was interrupted, check the saved task or reminder before retrying.")
+        if verb=="/say":
+            if self.media is None:
+                return self.texts("Voice is off. See the media setup guide.")
+            return [("sendVoice",{"chat_id":self.owner_id},self.media.speak(arg))]
+        if verb=="/source":
+            from .connectors import ConnectorError, render
+            if not self.connectors or arg not in {"gmail","outlook","github","calendar","drive"}:
+                return self.texts("Use /source gmail|outlook|github|calendar|drive. See CONNECTORS.md to opt in.")
+            try:
+                return self.texts(render(self.connectors.fetch(arg)))
+            except ConnectorError as error:
+                return self.texts(str(error))
+        if verb=="/draft":
+            from .connectors import ConnectorError, draft_reply
+            subj, sep, points = arg.partition("|")
+            if not sep:
+                return self.texts("Use /draft SUBJECT | POINTS. Nothing is sent or stored in Gmail.")
+            try:
+                return self.texts(draft_reply(subj.strip(),points.strip()))
+            except ConnectorError as error:
+                return self.texts(str(error))
+        if verb=="/opportunities":
+            if not self.alerts or not self.alerts.feed.feeds:
+                return self.texts("No trusted feeds configured. See docs/TELEGRAM-HOSTING.md.")
+            cards=self.alerts.opportunity_cards()[:5]
+            return self.texts("\n\n".join(msg for _,msg in cards) or
+                              "No verified-format upcoming deadlines in configured feeds.")
+        if verb in {"/edit_memory","/clear_history"}:
+            value=verb.replace("_","-")+(" "+arg if arg else "")
         # Keep the Phase 1 logical owner and existing data, not a fresh Telegram-only identity.
         reply = self.agent.handle(self.store.owner,value).replace(
             "; terminal only)", "; Telegram while the bot is running)")
@@ -192,7 +232,9 @@ class Telegram:
         if not quiet and briefing is not None and minute >= briefing:
             # Only the current date is queued; no flood of old briefings on restart.
             key="briefing:"+moment.date().isoformat()
-            self.state.enqueue(key,"sendMessage",{"chat_id":self.owner_id,"text":self.briefing()})
+            with self.store.db() as db:
+                for i,(method,data,blob) in enumerate(self.texts(self.briefing())):
+                    self.state.enqueue(f"{key}:{i}",method,data,db,blob=blob)
 
     def deliver(self):
         quiet=self.notifications()[2]
@@ -224,23 +266,56 @@ class Telegram:
             if isinstance(updates,list):
                 self.state.receive(updates,self.authorized,polling=True)
 
-    def run(self):
+    def background_alerts(self,stop):
+        while not stop.is_set():
+            if self.state.get("activated",False) and not self.notifications()[2]:
+                sources=list(self.alerts.watches)
+                if self.watch_opportunities:
+                    sources.append("opportunities")
+                for source in sources:
+                    if stop.is_set():
+                        break
+                    try:
+                        self.alerts.scan(source)
+                    except (OSError,ValueError,sqlite3.Error):
+                        LOG.warning("A scheduled source could not be checked")
+            stop.wait(30)
+
+    def run(self,polling=True):
         self.state.recover()
         self.state.prune()
-        self.api.request("setMyCommands",{"commands":[{"command":n,"description":d} for n,d in COMMANDS]})
-        LOG.info("Telegram poller ready. Send /start from your authorized private chat.")
+        try:
+            self.api.request("setMyCommands",{"commands":[{"command":n,"description":d} for n,d in COMMANDS]})
+        except BotError as exc:
+            if exc.status in (401,403,404):
+                raise
+            LOG.warning("The Telegram menu could not be registered; typed commands remain usable.")
+        LOG.info("Telegram %s ready. Send /start from your authorized private chat.",
+                 "poller" if polling else "webhook worker")
+        stop=Event()
+        watcher=None
+        if self.alerts and (self.alerts.watches or self.watch_opportunities):
+            watcher=Thread(target=self.background_alerts,args=(stop,),daemon=True)
+            watcher.start()
         backoff=1
-        while True:
-            try:
-                self.cycle()
-                backoff=1
-            except BotError as err:
-                if err.status in (401,403,404,409):
-                    raise
-                wait=err.retry_after if err.status==429 else backoff
-                LOG.warning("Polling retry in %s seconds (status %s)",wait,err.status)
-                self.sleep(wait)
-                backoff=min(backoff*2,60)
+        try:
+            while True:
+                try:
+                    self.cycle(polling)
+                    if not polling:
+                        self.sleep(1)
+                    backoff=1
+                except BotError as err:
+                    if err.status in (401,403,404,409):
+                        raise
+                    wait=err.retry_after if err.status==429 else backoff
+                    LOG.warning("Telegram retry in %s seconds (status %s)",wait,err.status)
+                    self.sleep(wait)
+                    backoff=min(backoff*2,60)
+        finally:
+            stop.set()
+            if watcher is not None:
+                watcher.join(timeout=2)
 
 @contextmanager
 def single_worker(db_path):
@@ -267,7 +342,24 @@ def build(conf, db=None):
     provider=Gemini(conf["GEMINI_API_KEY"],conf["GEMINI_MODEL"]) if mode=="gemini" else None
     agent=Agent(store,provider,auto_memory=boolean(conf,"NUDGE_AUTO_MEMORY"),
                 share_context=boolean(conf,"NUDGE_SHARE_CONTEXT"))
-    return Telegram(store,agent,api,owner,hashlib.sha256(token.encode()).hexdigest()[:20])
+    from .alerts import Alerts, selected
+    from .connectors import Connectors
+    from .media import Media
+    from .opportunities import OpportunityFeed
+    bot=Telegram(store,agent,api,owner,hashlib.sha256(token.encode()).hexdigest()[:20])
+    bot.connectors=Connectors()
+    raw=conf["NUDGE_WATCH_MINUTES"]
+    if not re.fullmatch(r"\d{2,4}",raw) or not 15<=int(raw)<=1440:
+        raise ValueError("NUDGE_WATCH_MINUTES must be 15 to 1440.")
+    feed=OpportunityFeed.from_config(conf)
+    bot.alerts=Alerts(bot,bot.connectors,feed,selected(conf["NUDGE_WATCH_SOURCES"]),int(raw)*60)
+    bot.watch_opportunities=boolean(conf,"NUDGE_WATCH_OPPORTUNITIES")
+    if boolean(conf,"NUDGE_TELEGRAM_MEDIA"):
+        if provider is None:
+            raise ValueError("Telegram media requires Gemini mode; leave NUDGE_TELEGRAM_MEDIA=0 for offline.")
+        tts=Gemini(conf["GEMINI_API_KEY"],conf["NUDGE_TTS_MODEL"],max_response=6_000_000) if conf["NUDGE_TTS_MODEL"] else None
+        bot.media=Media(api,provider,tts,conf["NUDGE_TTS_VOICE"])
+    return bot
 
 def identify(api):
     code="Nudge-"+secrets.token_hex(6)
@@ -290,7 +382,11 @@ def identify(api):
 def main(argv=None):
     parser=argparse.ArgumentParser(description="Run the private Telegram interface")
     parser.add_argument("--db")
-    parser.add_argument("--identify",action="store_true",help="find your ID using a one-time message to your own bot")
+    group=parser.add_mutually_exclusive_group()
+    group.add_argument("--identify",action="store_true",help="find your ID using a one-time message to your own bot")
+    group.add_argument("--webhook",action="store_true",help="listen on loopback behind your HTTPS proxy")
+    group.add_argument("--register-webhook", metavar="HTTPS_URL",help="register your own deployed webhook")
+    group.add_argument("--clear-webhook",action="store_true",help="switch Telegram back to polling without dropping updates")
     args=parser.parse_args(argv)
     logging.basicConfig(level=logging.INFO,format="%(levelname)s %(message)s")
     os.umask(0o077)
@@ -299,9 +395,31 @@ def main(argv=None):
         if args.identify:
             identify(BotAPI(conf["TELEGRAM_BOT_TOKEN"]))
             return 0
+        if args.register_webhook or args.clear_webhook:
+            api=BotAPI(conf["TELEGRAM_BOT_TOKEN"])
+            if args.clear_webhook:
+                api.request("deleteWebhook",{"drop_pending_updates":False})
+                print("Webhook removed; pending updates kept.")
+            else:
+                from .webhook import PATH, validate_secret
+                u=urlsplit(args.register_webhook)
+                if u.scheme!="https" or not u.hostname or u.username or u.password or u.query or u.fragment or u.path!=PATH:
+                    raise ValueError("Use your deployed HTTPS URL ending in /nudge-telegram.")
+                api.request("setWebhook",{"url":args.register_webhook,
+                     "secret_token":validate_secret(conf["TELEGRAM_WEBHOOK_SECRET"]),
+                     "max_connections":1,"allowed_updates":UPDATES})
+                print("Webhook registered.")
+            return 0
         bot=build(conf,args.db)
         with single_worker(bot.store.path):
-            bot.run()
+            if args.webhook:
+                from .webhook import run_webhook
+                port=int(conf["TELEGRAM_WEBHOOK_PORT"])
+                if not 1024<=port<=65535:
+                    raise ValueError("Use a loopback port from 1024 to 65535.")
+                run_webhook(bot,conf["TELEGRAM_WEBHOOK_SECRET"],port)
+            else:
+                bot.run()
     except KeyboardInterrupt:
         return 0
     except BotError as exc:

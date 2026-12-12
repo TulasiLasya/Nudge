@@ -26,6 +26,8 @@ class BotAPI:
         if not re.fullmatch(r"[A-Za-z]+", method):
             raise ValueError("Invalid Bot API method.")
         data = data or {}
+        if method=="sendMessage":
+            data={"link_preview_options":{"is_disabled":True},**data}
         if upload:
             boundary = uuid4().hex
             def field(k, v):
@@ -33,7 +35,7 @@ class BotAPI:
                         f'\r\n\r\n{v}\r\n').encode()
             body = b"".join(field(k, v) for k, v in data.items())
             body += (f'--{boundary}\r\nContent-Disposition: form-data; name="voice"; '
-                     'filename="nudge.wav"\r\nContent-Type: audio/wav\r\n\r\n').encode()
+                     'filename="nudge.ogg"\r\nContent-Type: audio/ogg\r\n\r\n').encode()
             body += upload + f"\r\n--{boundary}--\r\n".encode()
             content = "multipart/form-data; boundary=" + boundary
         else:

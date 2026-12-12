@@ -12,12 +12,13 @@ class NoRedirect(HTTPRedirectHandler):
         return None  # Never forward the API key to a different origin.
 
 class Gemini:
-    def __init__(self, key, model, opener=None):
+    def __init__(self, key, model, opener=None, *, max_response=262144):
         if not key or not re.fullmatch(r"[A-Za-z0-9_.-]+", key):
             raise ValueError("Set GEMINI_API_KEY in your local environment.")
         if not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9._-]{0,79}", model):
             raise ValueError("Use a Gemini model ID without a URL or models/ prefix.")
         self._key = key
+        self.max_response = min(max_response,6_000_000)
         self.url = (
             "https://generativelanguage.googleapis.com/v1beta/models/"
             f"{model}:generateContent"
@@ -29,8 +30,8 @@ class Gemini:
                           headers={"Content-Type": "application/json", "x-goog-api-key": self._key})
         try:
             with self.opener.open(request, timeout=20) as response:
-                raw = response.read(262145)
-                if len(raw) > 262144:
+                raw = response.read(self.max_response+1)
+                if len(raw) > self.max_response:
                     raise ProviderError("Gemini returned an unexpectedly large response.")
                 result = json.loads(raw)
         except HTTPError as exc:

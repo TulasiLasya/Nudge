@@ -1,0 +1,145 @@
+"""Bounded feeds for official/user-trusted opportunities; no crawling or model tools."""
+import hashlib
+import http.client
+import ipaddress
+import json
+import re
+import socket
+import ssl
+from datetime import datetime, timezone
+from urllib.parse import urlsplit, urlunsplit
+from urllib.request import HTTPSHandler, ProxyHandler, Request, build_opener
+
+from .gemini import NoRedirect
+
+CATEGORIES = frozenset({"internship", "hackathon", "open-source", "scholarship"})
+MAX_FEEDS = 3
+MAX_BYTES = 128 * 1024
+MAX_ITEM_AGE_DAYS = 366
+HOST = re.compile(r"(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z][a-z0-9-]{1,61}\Z")
+UNSAFE = re.compile(r"[\x00-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]")
+DEADLINE = re.compile(r"\d{4}-\d\d-\d\dT\d\d:\d\d(?::\d\d)?(?:Z|[+-]\d\d:\d\d)\Z")
+
+class FeedError(Exception):
+    """Sanitized error; never contains fetched text or credential-like URLs."""
+
+def endpoint(value):
+    """Exact, uncredentialed HTTPS URI on a public-looking named host."""
+    if not isinstance(value, str) or not value or len(value) > 400 or UNSAFE.search(value):
+        raise ValueError("Invalid opportunity URL.")
+    url = urlsplit(value)
+    host = url.hostname or ""
+    if (url.scheme != "https" or not HOST.fullmatch(host) or url.netloc != host
+            or url.query or url.fragment or "\\" in value or " " in value
+            or host.endswith((".internal", ".local", ".localhost", ".test", ".example"))
+            or any(p in {".", ".."} for p in url.path.split("/"))):
+        raise ValueError("Opportunity URLs must be exact HTTPS links without a port, query or credentials.")
+    return urlunsplit(("https", host, url.path or "/", "", "")), host
+
+def resolve_public(host, port):
+    answers = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
+    if not answers or any(not ipaddress.ip_address(info[4][0]).is_global for info in answers):
+        raise FeedError("Feed did not resolve to a public endpoint.")
+    return answers
+
+def pinned_connection(address, timeout=None, source_address=None):
+    # Connect to the validated numeric address from this exact DNS lookup.
+    # HTTPSConnection still verifies TLS against the original DNS hostname.
+    host, port = address
+    for family, socktype, proto, _, sockaddr in resolve_public(host, port):
+        sock = socket.socket(family, socktype, proto)
+        try:
+            sock.settimeout(timeout)
+            if source_address is not None:
+                sock.bind(source_address)
+            sock.connect(sockaddr)
+            return sock
+        except OSError:
+            sock.close()
+    raise OSError("Unable to connect to the configured feed.")
+
+class PublicHTTPS(HTTPSHandler):
+    def https_open(self, req):
+        def connection(host, **kwargs):
+            client = http.client.HTTPSConnection(host, context=ssl.create_default_context(), **kwargs)
+            client._create_connection = pinned_connection
+            return client
+        return self.do_open(connection, req)
+
+def csv(value):
+    return tuple(x.strip() for x in value.split(",") if x.strip())
+
+class OpportunityFeed:
+    def __init__(self, feeds=(), *, app_hosts=(), opener=None, check_host=None):
+        self.feeds = tuple(dict.fromkeys(endpoint(f)[0] for f in feeds))
+        if len(self.feeds) > MAX_FEEDS:
+            raise ValueError(f"Configure no more than {MAX_FEEDS} opportunity feeds.")
+        self.allowed = {endpoint(f)[1] for f in self.feeds}
+        self.allowed.update(endpoint("https://" + h)[1] for h in app_hosts)
+        self.opener = opener or build_opener(ProxyHandler({}), PublicHTTPS(), NoRedirect())
+        self.check_host = check_host
+        self.errors = 0
+
+    @classmethod
+    def from_config(cls, config, opener=None, check_host=None):
+        return cls(csv(config.get("NUDGE_OPPORTUNITY_FEEDS", "")),
+                   app_hosts=csv(config.get("NUDGE_OPPORTUNITY_HOSTS", "")),
+                   opener=opener, check_host=check_host)
+
+    def _get(self, url):
+        host = endpoint(url)[1]
+        if self.check_host is not None and not self.check_host(host):
+            raise FeedError("Feed did not resolve to a public endpoint.")
+        request = Request(url, headers={"Accept": "application/json", "User-Agent": "Nudge-OpportunityFeed/1"})
+        with self.opener.open(request, timeout=6) as response:
+            if response.geturl() != url:
+                raise FeedError("Redirected opportunity feed.")
+            raw = response.read(MAX_BYTES + 1)
+        if len(raw) > MAX_BYTES:
+            raise FeedError("Opportunity feed exceeded the size cap.")
+        value = json.loads(raw)
+        if not isinstance(value, dict) or not isinstance(value.get("items"), list):
+            raise FeedError("Opportunity feed had an invalid shape.")
+        return value["items"]
+
+    def _item(self, raw, source, now):
+        if not isinstance(raw, dict):
+            return None
+        title, cat, stamp = (raw.get(k) for k in ("title", "category", "deadline"))
+        if (not isinstance(title, str) or not 3 <= len(title.strip()) <= 160
+                or UNSAFE.search(title) or not isinstance(cat, str) or cat not in CATEGORIES
+                or not isinstance(stamp, str) or not DEADLINE.fullmatch(stamp)):
+            return None
+        try:
+            url, host = endpoint(raw.get("url"))
+            evidence, ehost = endpoint(raw.get("evidence_url"))
+            instant = datetime.fromisoformat(stamp).astimezone(timezone.utc)
+        except (ValueError, OverflowError):
+            return None
+        if (host not in self.allowed or ehost not in self.allowed
+                or instant <= now or (instant - now).total_seconds() > MAX_ITEM_AGE_DAYS * 86400):
+            return None
+        due = instant.isoformat(timespec="seconds")
+        # One alert per canonical application URL per deadline. A new deadline
+        # is a deliberate new version; title edits do not resend it.
+        ident = hashlib.sha256(f"{url}\n{due}".encode()).hexdigest()[:24]
+        return {"id": ident, "title": " ".join(title.split()), "category": cat,
+                "deadline": due, "url": url, "source": source, "evidence_url": evidence}
+
+    def fetch(self, now=None):
+        now = now or datetime.now(timezone.utc)
+        if now.tzinfo is None:
+            raise ValueError("Use a timezone-aware datetime.")
+        results = {}
+        self.errors = 0
+        for feed in self.feeds:
+            try:
+                items = self._get(feed)
+            except (OSError, ValueError, RecursionError, FeedError):
+                self.errors += 1
+                continue
+            for raw in items[:100]:
+                item = self._item(raw, feed, now)
+                if item is not None:
+                    results.setdefault(item["id"], item)
+        return sorted(results.values(), key=lambda item: (item["deadline"], item["id"]))[:10]

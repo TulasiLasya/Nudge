@@ -234,13 +234,13 @@ class TransportTest(unittest.TestCase):
         class Opener:
             def open(_, request, timeout):
                 self.assertTrue(request.full_url.startswith("https://generativelanguage.googleapis.com/"))
-                self.assertNotIn("test-secret", request.full_url)
+                self.assertNotIn("test.secret", request.full_url)
                 self.assertEqual(dict((k.lower(), v) for k, v in request.header_items())["x-goog-api-key"],
-                                 "test-secret")
+                                 "test.secret")
                 self.assertEqual(json.loads(request.data), {"contents":[]})
                 self.assertEqual(timeout, 20)
                 return io.BytesIO(b'{"candidates":[]}')
-        self.assertEqual(Gemini("test-secret", "gemini-3.1-flash-lite", Opener())
+        self.assertEqual(Gemini("test.secret", "gemini-3.1-flash-lite", Opener())
                          .generate({"contents":[]}), {"candidates":[]})
 
     def test_429_403_network_and_invalid_json_are_sanitized(self):

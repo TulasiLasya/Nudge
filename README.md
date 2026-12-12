@@ -1,75 +1,33 @@
-# Nudge · Telegram checkpoint
+# Nudge · Phase 2 Release Candidate
 
-A local-first personal assistant you can run on Ubuntu. The terminal build works without accounts or an API key. It saves memories, conversations, tasks, goals and reminders in SQLite. Gemini chat is optional. **Telegram is the new messaging channel.** Start with [Telegram quickstart](docs/TELEGRAM-QUICKSTART.md). There is no WhatsApp integration and Nudge cannot run while its chosen host is off.
+Phase 1's terminal, SQLite memory, task/goal manager, scheduler and optional Gemini chat now work through a **private, single-owner Telegram bot**. This is source you run, not a hosted service. It needs Python 3.11+ on Linux with SQLite and system timezone data. No pip/npm packages or paid infrastructure are needed for the local bot. FFmpeg with libopus is optional for voice output.
 
-## Try it in two minutes
+## Run Telegram
 
-Requires Python 3.11+ with SQLite and system timezone data (tested with Python 3.12 on Linux). No packages to install. From the directory containing this README:
+1. Follow [Telegram quickstart](docs/TELEGRAM-QUICKSTART.md) to copy the source safely and keep the same .env and SQLite data.
+2. Stop the Phase 1 terminal process. Put your BotFather token in your local .env. Use **python3 -m nudge.telegram --identify** to find your numeric Telegram ID and add it to .env. Never share the token.
+3. Run **python3 -m nudge.telegram** and send **/start** in the bot's private chat. Confirm you see a menu and unrelated accounts get no response.
+4. Try **/task Read DAA**, **/remember I prefer concise replies**, **/in 1 Test reminder**, and **/memory_status**. Restart and check **/tasks**, **/reminders**, and **/memories**. Use the same repo or NUDGE_DB path as Phase 1.
+5. Use **/briefing_time 08:00** or **/quiet 22:30 07:00** to opt in. Quiet hours delay proactive messages, not replies. **/status** reports queued, rejected, or uncertain deliveries.
 
-    python3 --version
-    python3 -m nudge
+Do not run the old console scheduler and Telegram together against the same DB. To use the original CLI instead, stop the bot and run **python3 -m nudge**. Offline mode does not call a model; Telegram still uses the Bot API. Gemini mode sends ordinary chat to Google. Stored context stays private unless you set NUDGE_SHARE_CONTEXT=1. Generic memory questions and **/memory_status** are answered locally. Use **/help** for commands.
 
-Try these in the prompt:
+## Optional capabilities
 
-    I prefer short Java examples
-    /remember I am learning DSA
-    /task Revise sorting
-    /goal Contribute to open source
-    /goals
-    /in 1 Review sorting notes
-    /memories
-    /quit
+- [Credentials and permissions](docs/CONNECTORS.md): local OAuth/PKCE for Gmail, Outlook, Calendar and Drive; optional GitHub PAT for selected repos. Preview with **/source github** in Telegram or **python3 -m nudge.connectors github** in a terminal. **/draft SUBJECT | POINTS** makes a local text draft; nothing is sent.
+- [Media](docs/MEDIA.md): opt-in voice transcription, photo/PDF/text summaries and **/say TEXT**. Attachments cannot execute actions.
+- [Hosting and opportunities](docs/TELEGRAM-HOSTING.md): compare free tiers, configure trusted deadline feeds and choose a host.
+- [Deployment and migration](docs/DEPLOYMENT.md): backup, additive database migration, polling and optional webhook setup.
+- [Phase 2 handoff](docs/PHASE-2-REPORT.md): what's implemented, tests, limitations, and your next steps.
 
-Run the same command again and type **/memories** and **/tasks**. Entries should still be there. To see the reminder in real time, leave Nudge running in the terminal (relative times are rounded up to the next minute). Daily and weekly reminders use local wall time. **/help** shows all commands.
+Run **python3 -m unittest discover -s tests -v**. The release includes real subprocess and localhost HTTP tests, mocked provider transactions, and a saved test log.
 
-Examples:
+    nudge/__main__.py, agent.py, store.py, gemini.py    existing core
+    nudge/telegram.py, telegram_api.py, telegram_state.py    Telegram and queues
+    nudge/webhook.py, media.py    optional webhook and attachments
+    nudge/connectors.py, oauth.py    read-only app integrations and local OAuth
+    nudge/alerts.py, opportunities.py    opt-in proactive checks
+    tests/    unit, fake-provider, and loopback tests
+    docs/     setup, migration, costs, test output and limits
 
-    /edit task 1 Revise insertion sort | 2027-01-15T18:00
-    /progress 2 Opened my first issue
-    /edit-memory 1 I prefer short examples with a sample output
-    /forget 1 confirm
-    /remind 2027-01-15T19:30 daily Review DAA
-
-IDs are assigned as you create entries. Use a future date for reminders. A task due date is metadata; it does not create a reminder automatically. The terminal shows notifications if the process is running. If it wasn't running, the next launch catches up once; missed recurring occurrences are coalesced rather than flooding the terminal.
-
-## Transfer the source into your existing repository
-
-The archive has a top-level **Nudge/** folder with source only. After extracting it beside **~/Downloads/Nudge**, preview the copy into your existing checkout:
-
-    rsync -avn --ignore-existing ~/Downloads/Nudge/ ~/OWNPROJ/Nudge/
-
-Then repeat without the **n** (the dry-run flag), check **git status --short**, and run the tests. If files already exist, **--ignore-existing** preserves them; reconcile any conflicts before committing. Keep your existing **.git** directory. The source was not pushed and includes no API keys or personal database.
-
-## Optional: enable Gemini chat
-
-1. Run **cp -n .env.example .env && chmod 600 .env**. Open **.env** locally.
-2. Set **NUDGE_MODE=gemini** and add your existing **GEMINI_API_KEY**. Keep it out of Git and chat. Set **GEMINI_MODEL** to a function-calling model enabled on your [AI Studio project](https://aistudio.google.com/). The default is **gemini-3.1-flash-lite**.
-3. Try **python3 -m nudge**, then enter “Hello”, followed by “Add a task to practise binary search.” Run **/tasks** to verify that an action was saved.
-4. Only use a Free Tier project if your requirement is ₹0. Check that billing is not enabled and inspect your quota. If the API is unavailable, switch back to **NUDGE_MODE=offline**; local state is unchanged.
-
-In Gemini mode, ordinary chat goes to Google; slash commands and explicit memory commands stay local. History and matching memories are **not** shared by default. If you explicitly set **NUDGE_SHARE_CONTEXT=1**, up to three prior turns and four relevant memories may accompany a request, and Gemini can read a small slice of task, goal, and reminder records. Do not submit sensitive, confidential, or personal content to the unpaid API. The local pattern filter is helpful but cannot recognize all sensitive content. **NUDGE_AUTO_MEMORY=0** disables automatic recall capture. **NUDGE_DB** and **NUDGE_TIMEZONE** optionally override the database and default Asia/Kolkata timezone. The database is access-restricted, not encrypted.
-
-## Test
-
-    python3 -m unittest discover -s tests -v
-    python3 -m nudge --once "/help"
-
-Tests use temp databases and mock Gemini replies/HTTP; no keys or network required. See **docs/OVERNIGHT-REPORT.md** for results, research, costs and handoff. **docs/DEPLOYMENT.md** explains the boundary between a private host and a future messaging service.
-
-## Layout
-
-    Nudge/
-      .env.example          # Safe config placeholders
-      .gitignore            # Secrets and databases excluded
-      README.md
-      nudge/
-        __main__.py         # CLI, config and reminder polling
-        agent.py            # Commands, bounded context, function-call allowlist
-        gemini.py           # Gemini REST transport
-        store.py            # SQLite data, memory matching and reminder claims
-      tests/
-        test_nudge.py       # Store, mocked API, and terminal subprocess tests
-      docs/
-        DEPLOYMENT.md
-        OVERNIGHT-REPORT.md
-        TEST-RESULTS.txt
+Store tokens only in your private local .env or OAuth cache. The ZIP contains placeholders, not credentials, chat history, or a database.
