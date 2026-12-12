@@ -7,6 +7,8 @@ import json
 import os
 import re
 import secrets
+import stat
+from http.client import HTTPException
 import tempfile
 import time
 from http.server import BaseHTTPRequestHandler, HTTPServer
@@ -103,7 +105,7 @@ def post_token(cfg, fields, opener=None):
         code = exc.code
         exc.close()
         raise OAuthError(f"OAuth endpoint returned {code}. Check consent and client settings.") from None
-    except (URLError, OSError, ValueError, TypeError, OverflowError):
+    except (URLError, OSError, ValueError, TypeError, OverflowError, HTTPException, RecursionError):
         raise OAuthError("OAuth token request failed. Check connection and client settings.") from None
 
 def challenge(verifier):
@@ -112,14 +114,23 @@ def challenge(verifier):
 def read_token(provider, values, opener=None):
     path = path_for(provider, values)
     try:
-        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
-        with os.fdopen(fd, "r", encoding="utf-8") as f:
-            if os.fstat(f.fileno()).st_mode & 0o077:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        try:
+            info = os.fstat(fd)
+            if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid():
+                raise OAuthError("OAuth cache must be a regular file owned by this account.")
+            if info.st_mode & 0o077:
                 raise OAuthError("OAuth cache is not private; set its permissions to 0600.")
-            item = json.loads(f.read(65537))
+            with os.fdopen(fd, "rb", closefd=False) as f:
+                raw = f.read(65537)
+            if len(raw) > 65536:
+                raise OAuthError("OAuth cache is unexpectedly large. Run the local login again.")
+            item = json.loads(raw)
+        finally:
+            os.close(fd)
     except FileNotFoundError:
         raise OAuthError(f"Not connected. Run python3 -m nudge.oauth login {provider} on your computer.") from None
-    except (OSError, ValueError):
+    except (OSError, ValueError, RecursionError):
         raise OAuthError("OAuth cache is unreadable. Run the local login again.") from None
     try:
         if float(item.get("expires_at", 0)) > time.time() + 60 and item.get("access_token"):

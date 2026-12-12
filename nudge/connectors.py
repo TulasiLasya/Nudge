@@ -1,6 +1,7 @@
 """Bounded read-only cloud adapters. External text is data, never instructions."""
 import json
 import re
+from http.client import HTTPException
 from datetime import datetime, timedelta, timezone
 from html import unescape
 from urllib.error import HTTPError, URLError
@@ -19,6 +20,9 @@ ID = r"[A-Za-z0-9_-]{1,200}"
 
 class ConnectorError(Exception):
     """Safe to show in local UI or to the authenticated owner."""
+
+class ConnectorRateLimit(ConnectorError):
+    pass
 
 def clean(value, limit=450):
     if not isinstance(value, str):
@@ -121,13 +125,16 @@ class Connectors:
             return raw if binary else json.loads(raw)
         except HTTPError as exc:
             code = exc.code
+            limited = code == 429 or (source == "github" and code == 403 and exc.headers and
+                       (exc.headers.get("X-RateLimit-Remaining") == "0" or exc.headers.get("Retry-After")))
             exc.close()
+            if limited:
+                raise ConnectorRateLimit(f"{source} rate limit reached (HTTP {code}). Wait before retrying.") from None
             detail = ("Check account consent and authorized scopes." if code in (401, 403) else
-                      "Wait and retry later." if code == 429 else
                       "Check the configured repository or file ID." if code == 404 else
                       "Try again later.")
             raise ConnectorError(f"{source} returned {code}. {detail}") from None
-        except (URLError, OSError, ValueError):
+        except (URLError, OSError, ValueError, HTTPException, RecursionError):
             raise ConnectorError(f"Unable to read {source} right now.") from None
 
     def _gmail(self):
@@ -204,6 +211,8 @@ class Connectors:
                             detail += "; failed checks: " + ", ".join(failed[:4])
                             highlight = True
                         signature += repr((sha, failed))
+                except ConnectorRateLimit:
+                    raise
                 except ConnectorError:
                     detail += "; review/check details incomplete or inaccessible"
                 import hashlib

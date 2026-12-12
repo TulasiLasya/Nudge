@@ -44,7 +44,7 @@ def listener(bot, secret, port=8080):
                 update=json.loads(self.rfile.read(size))
                 if not isinstance(update,dict):
                     return self.finish_status(400)
-            except (ValueError,OSError):
+            except (ValueError,OSError,RecursionError):
                 return self.finish_status(400)
             try:
                 bot.state.receive([update],bot.authorized)

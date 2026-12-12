@@ -14,7 +14,10 @@ from .store import Store
 from .usage import Usage
 from .locking import single_worker
 
+from .oauth import CONFIG as CONNECTOR_CONFIG
+
 DEFAULTS = {
+    **CONNECTOR_CONFIG,
     "NUDGE_MODE": "offline", "NUDGE_DB": ".nudge/data.sqlite3",
     "NUDGE_TIMEZONE": "Asia/Kolkata", "NUDGE_AUTO_MEMORY": "1",
     "NUDGE_SHARE_CONTEXT": "0", "GEMINI_MODEL": "gemini-3.1-flash-lite",

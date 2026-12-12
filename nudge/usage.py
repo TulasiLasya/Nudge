@@ -5,6 +5,9 @@ import re
 class BudgetExceeded(Exception):
     pass
 
+class ProviderCooldown(BudgetExceeded):
+    pass
+
 class Usage:
     def __init__(self,store,requests=75,tokens=50000):
         self.store,self.requests,self.tokens=store,requests,tokens
@@ -12,6 +15,15 @@ class Usage:
             db.execute("""CREATE TABLE IF NOT EXISTS gemini_usage (
                        owner TEXT NOT NULL, day TEXT NOT NULL, attempts INTEGER NOT NULL,
                        known_tokens INTEGER NOT NULL, PRIMARY KEY(owner,day))""")
+
+            db.execute("""CREATE TABLE IF NOT EXISTS gemini_pause (
+                       owner TEXT PRIMARY KEY, until_epoch REAL NOT NULL)""")
+
+    def pause(self, seconds):
+        with self.store.db() as db:
+            db.execute("INSERT INTO gemini_pause VALUES(?,?) ON CONFLICT(owner) "
+                       "DO UPDATE SET until_epoch=max(until_epoch,excluded.until_epoch)",
+                       (self.store.owner,self.store.clock()+seconds))
 
     @classmethod
     def from_config(cls,store,conf):
@@ -35,6 +47,10 @@ class Usage:
             attempts,tokens=tuple(row) if row else (0,0)
             if attempts>=self.requests or tokens>=self.tokens:
                 raise BudgetExceeded("Nudge's local Gemini budget is reached for today (UTC). Local commands still work.")
+            paused=db.execute("SELECT until_epoch FROM gemini_pause WHERE owner=?",
+                              (self.store.owner,)).fetchone()
+            if paused and paused[0]>self.store.clock():
+                raise ProviderCooldown("Gemini rate limit cooling down. Local commands still work; retry later.")
             db.execute("INSERT INTO gemini_usage VALUES(?,?,1,0) ON CONFLICT(owner,day) "
                        "DO UPDATE SET attempts=attempts+1",(self.store.owner,day))
         return day

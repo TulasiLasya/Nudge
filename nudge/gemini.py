@@ -1,6 +1,7 @@
 """Minimal Gemini Developer API transport; no SDK or external dependencies."""
 import json
 import re
+from http.client import HTTPException
 from urllib.error import HTTPError, URLError
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 
@@ -45,6 +46,10 @@ class Gemini:
             with exc:
                 code = exc.code
                 if code == 429:
+                    if self.usage:
+                        retry = (exc.headers.get("Retry-After") or "").strip() if exc.headers else ""
+                        seconds = max(1, min(int(retry), 3600)) if re.fullmatch(r"[0-9]{1,8}", retry) else 60
+                        self.usage.pause(seconds)
                     raise ProviderError(
                         "Gemini rate limit reached. Retry later or check your project's quota in AI Studio."
                     ) from None
@@ -55,9 +60,9 @@ class Gemini:
                 if code >= 500:
                     raise ProviderError("Gemini is temporarily unavailable. Retry later.") from None
                 raise ProviderError(f"Gemini rejected the request (HTTP {code}).") from None
-        except (OSError, URLError):
+        except (OSError, URLError, HTTPException):
             raise ProviderError("Could not reach Gemini. Check your connection or use offline mode.") from None
-        except (UnicodeError, ValueError):
+        except (UnicodeError, ValueError, RecursionError):
             raise ProviderError("Gemini returned invalid JSON.") from None
         if not isinstance(result, dict):
             raise ProviderError("Gemini returned an invalid response.")

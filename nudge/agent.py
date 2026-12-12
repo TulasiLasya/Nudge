@@ -293,9 +293,6 @@ class Agent:
                                   and not p.get("thought")).strip()
                 if not reply:
                     raise ProviderError("Gemini returned no usable answer.")
-                # Tool results, not model prose, are the authoritative outcome.
-                if mutations:
-                    return "\n".join(successes + changes_errors) or "No local changes were saved."
                 return reply[:2400]
             contents.append({**content, "role": "model"})  # Preserve Gemini thought signatures.
             responses = []
@@ -328,6 +325,10 @@ class Agent:
                 if isinstance(call.get("id"), str):
                     item["id"] = call["id"]
                 responses.append({"functionResponse": item})
+            # Once an action was attempted, its local result is authoritative. Do
+            # not require a follow-up provider call that can fail after a commit.
+            if mutations:
+                return "\n".join(successes + changes_errors) or "No local changes were saved."
             contents.append({"role": "user", "parts": responses})
         raise ProviderError("Gemini action loop ended before a final reply.")
 

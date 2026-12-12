@@ -179,14 +179,12 @@ class StoreTest(unittest.TestCase):
         self.assertNotIn("Private topic", json.dumps(mock.requests))
         self.assertIn("Local records aren't shared", json.dumps(mock.requests))
 
-    def test_gemini_native_tool_round_trip_and_confirmed_result(self):
+    def test_gemini_mutation_returns_local_confirmation_without_second_call(self):
         function_part = part("add_action", {"kind": "task", "title": "Read chapter"})
         mock = Stub(candidate(function_part), candidate({"text": "Saved it."}))
         reply = Agent(self.s, mock).handle("local", "Add a task to read chapter")
         self.assertEqual(reply, "Saved task #1.")
-        body = mock.requests[1]["contents"]
-        self.assertEqual(body[-2]["parts"][0], function_part)
-        self.assertEqual(body[-1]["parts"][0]["functionResponse"]["id"], "call-1")
+        self.assertEqual(len(mock.requests), 1)
         self.assertEqual(self.s.actions("task")[0]["title"], "Read chapter")
 
     def test_duplicate_function_calls_only_one_reminder(self):

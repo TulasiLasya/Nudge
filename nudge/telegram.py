@@ -12,6 +12,7 @@ import time
 from datetime import datetime
 from threading import Event, Thread
 from urllib.parse import urlsplit
+from zoneinfo import ZoneInfoNotFoundError
 
 
 from .__main__ import boolean, config
@@ -257,12 +258,15 @@ class Telegram:
             self.state.enqueue(key,"sendMessage",{"chat_id":self.owner_id,"text":text},db)
         self.store.claim_due(enqueue)
         briefing = self.state.get("briefing")
-        if not quiet and briefing is not None and minute >= briefing:
+        today=moment.date().isoformat()
+        if (not quiet and briefing is not None and minute >= briefing
+                and self.state.get("briefing-date") != today):
             # Only the current date is queued; no flood of old briefings on restart.
-            key="briefing:"+moment.date().isoformat()
+            key="briefing:"+today
             with self.store.db() as db:
                 for i,(method,data,blob) in enumerate(self.texts(self.briefing())):
                     self.state.enqueue(f"{key}:{i}",method,data,db,blob=blob)
+                self.state.put("briefing-date",today,db)
 
     def deliver(self):
         quiet=self.notifications()[2]
@@ -335,9 +339,13 @@ class Telegram:
             watcher=Thread(target=self.background_alerts,args=(stop,),daemon=True)
             watcher.start()
         backoff=1
+        next_prune=time.monotonic()+86400
         try:
             while not stop.is_set():
                 self.health.mark(mode)
+                if time.monotonic() >= next_prune:
+                    self.state.prune()
+                    next_prune=time.monotonic()+86400
                 try:
                     self.cycle(polling)
                     if not polling:
@@ -350,7 +358,7 @@ class Telegram:
                 except BotError as err:
                     if err.status in (401,403,404,409):
                         raise
-                    wait=err.retry_after if err.status==429 else backoff
+                    wait=(err.retry_after or 30) if err.status==429 else backoff
                     LOG.warning("Telegram retry in %s seconds (status %s)",wait,err.status)
                     stop.wait(wait)
                     backoff=min(backoff*2,60)
@@ -380,7 +388,7 @@ def build(conf, db=None):
     bot=Telegram(store,agent,api,owner,hashlib.sha256(token.encode()).hexdigest()[:20])
     bot.health=Heartbeat(conf.get("NUDGE_HEALTH_FILE"),store.clock)
     bot.usage=usage
-    bot.connectors=Connectors()
+    bot.connectors=Connectors(conf)
     raw=conf["NUDGE_WATCH_MINUTES"]
     if not re.fullmatch(r"\d{2,4}",raw) or not 15<=int(raw)<=1440:
         raise ValueError("NUDGE_WATCH_MINUTES must be 15 to 1440.")
@@ -464,6 +472,9 @@ def main(argv=None):
         return 1
     except ValueError as exc:
         LOG.error("%s",exc)
+        return 1
+    except ZoneInfoNotFoundError:
+        LOG.error("Use a valid IANA timezone in NUDGE_TIMEZONE; install system timezone data if needed.")
         return 1
     except (OSError,sqlite3.Error):
         LOG.error("Could not open the local database or establish the worker lock.")

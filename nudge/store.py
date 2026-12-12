@@ -2,6 +2,7 @@
 import os
 import re
 import sqlite3
+import stat
 import time
 from contextlib import contextmanager
 from datetime import datetime, timedelta
@@ -69,8 +70,11 @@ class Store:
         self.clock = clock or time.time
         self.path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
         # The process owner and a private data directory are the Phase 1 auth boundary.
-        fd = os.open(self.path, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
+        fd = os.open(self.path, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600)
         try:
+            info = os.fstat(fd)
+            if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid():
+                raise ValueError("The Nudge database must be a regular file owned by this account.")
             os.fchmod(fd, 0o600)
         finally:
             os.close(fd)

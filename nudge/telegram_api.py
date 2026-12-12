@@ -1,6 +1,7 @@
 """Telegram Bot API transport. Tokens and server response bodies never enter logs."""
 import json
 import re
+from http.client import HTTPException
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, build_opener
 from uuid import uuid4
@@ -57,10 +58,10 @@ class BotAPI:
             with exc:
                 try:
                     params = json.loads(exc.read(16_384)).get("parameters", {})
-                except (ValueError, AttributeError, OSError):
+                except (ValueError, AttributeError, OSError, HTTPException, RecursionError):
                     params = {}
             raise BotError(exc.code, delay(params)) from None
-        except (ValueError, OSError, URLError):
+        except (ValueError, TypeError, OSError, URLError, HTTPException, RecursionError):
             raise BotError() from None
 
     def download(self, file_id):
@@ -68,14 +69,15 @@ class BotAPI:
         if not isinstance(file, dict):
             raise BotError()
         path = file.get("file_path", "")
-        if (not re.fullmatch(r"[A-Za-z0-9_./-]{1,230}", path)
+        size = file.get("file_size", 0)
+        if (not isinstance(path, str) or not re.fullmatch(r"[A-Za-z0-9_./-]{1,230}", path)
                 or path.startswith("/") or ".." in path.split("/")
-                or (file.get("file_size") or 0) > MAX_MEDIA):
+                or type(size) is not int or not 0 <= size <= MAX_MEDIA):
             raise ValueError("File unavailable or too large.")
         try:
             with self.opener.open(Request(self.files + path), timeout=20) as response:
                 blob = response.read(MAX_MEDIA + 1)
-        except (OSError, URLError):
+        except (OSError, URLError, HTTPException):
             raise BotError() from None
         if len(blob) > MAX_MEDIA:
             raise ValueError("File too large (4 MiB maximum).")
