@@ -60,6 +60,8 @@ The runtime uses a graceful stop budget of 120 seconds. Telegram success must be
 
 ## 5. Data migration, backup and restore
 
+For a move between hosts, see [the private-state migration and rollback checklist](PRIVATE-STATE-MIGRATION.md), including safe OAuth cache transfer.
+
 **Existing laptop state:** either start on the host with a blank database or explicitly migrate an online SQLite snapshot. Run this from the release root on the laptop, replacing placeholders by your actual paths (the command creates a private backup directory if needed):
 
     python3 -m nudge.ops --db "$HOME/OWNPROJ/Nudge/.nudge/data.sqlite3" \
