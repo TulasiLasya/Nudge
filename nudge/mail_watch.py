@@ -226,10 +226,8 @@ class MailWatch:
             for _,deadline,ident,card in sorted(urgent_cards,key=lambda item:item[:3]):
                 if count>=2:
                     break
-                title="🔔 Time-sensitive email\n"+self.line(ident,source,card,quote=False)
-                message={"chat_id":self.bot.owner_id,"text":title,"_nudge_expires_epoch":min(deadline,now+2*3600)}
-                if buttons:=self.buttons([(ident,source,card)]):
-                    message["reply_markup"]=buttons
+                message=self.payload("🔔 Time-sensitive email",[(ident,source,card)],quote=False)
+                message["_nudge_expires_epoch"]=min(deadline,now+2*3600)
                 if self.state.enqueue("mail-urgent:"+ident,"sendMessage",message,db):
                     noted.add(ident)
                     count+=1
@@ -248,25 +246,6 @@ class MailWatch:
                        (self.state.ns,self.state.ns,MAX_ROWS))
             db.execute("DELETE FROM tg_outbox WHERE ns=? AND key LIKE 'mail-%' AND created<? "
                        "AND status IN ('sent','expired','failed','uncertain')",(self.state.ns,now-MAX_AGE))
-
-    def line(self, ident, source, card, *, quote):
-        label=LABELS.get(card["category"],"Email")
-        title=card["title"] if quote else label+" email"
-        action=card["action"]
-        due=card["deadline"]
-        note=f" · stated cutoff {self.s.display(due)}" if due is not None else ""
-        return f'{SOURCES[source]} · {title} [{ident}]\n{action}{note}'
-
-    def buttons(self, rows):
-        # The classifier validates links against source-specific account hosts.
-        keyboard=[]
-        for index,(ident,source,card) in enumerate(rows,1):
-            buttons=[]
-            if card.get("url"):
-                buttons.append({"text":f"Open {SOURCES[source]} email {index}","url":card["url"]})
-            buttons.append({"text":f"Remind in 30m · {index}","callback_data":f"v1:m:r:{ident}"})
-            keyboard.append(buttons)
-        return {"inline_keyboard":keyboard} if keyboard else None
 
     def ranked(self, db, *, unseen=False, max_age=MAX_AGE, limit=MAX_DIGEST):
         if not self.sources:
@@ -312,22 +291,19 @@ class MailWatch:
                            ((self.state.ns,ident) for ident,_,_ in rows))
             self.state.put("mail-digest-day",day,db)
 
-    def payload(self, heading, rows, *, quote):
-        text=heading+"\n\n"+"\n\n".join(self.line(*row,quote=quote) for row in rows)
-        payload={"chat_id":self.bot.owner_id,"text":text}
-        buttons=self.buttons(rows)
-        if buttons:
-            payload["reply_markup"]=buttons
-        return payload
+    def payload(self, heading, rows, *, quote, page=None, pages=None):
+        from .mail_presentation import send_payload
+        return send_payload(self.bot.owner_id,self.s,heading,rows,quote=quote,page=page,pages=pages)
 
     def view(self, arg=""):
         if arg and not re.fullmatch(r"[1-5]",arg):
             raise ValueError("Use /email or /email PAGE (1–5).")
         page=int(arg or "1")
         with self.s.db() as db:
-            rows=self.ranked(db,limit=page*MAX_DIGEST)
-        rows=rows[(page-1)*MAX_DIGEST:]
-        return self.payload(f"✉️ Recent email summaries · page {page}",rows,quote=True) if rows else None
+            rows=self.ranked(db,limit=5*MAX_DIGEST)
+        pages=ceil(len(rows)/MAX_DIGEST)
+        rows=rows[(page-1)*MAX_DIGEST:page*MAX_DIGEST]
+        return self.payload("✉️ Recent email summaries",rows,quote=True,page=page,pages=pages) if rows else None
 
     def priority(self, arg):
         parts=arg.split()

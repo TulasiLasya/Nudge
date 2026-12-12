@@ -218,3 +218,35 @@ class MailWatcherTests(unittest.TestCase):
         status=self.bot.mail.status()
         self.assertIn("Could not check",status)
         self.assertNotIn("fixture-secret",status)
+
+    def test_off_keeps_preview_and_does_not_push(self):
+        self.bot.mail.settings("mode off")
+        self.bot.mail.scan("gmail")
+        self.mock.rows=[self.fixture("u1")]
+        self.now+=180
+        with patch("nudge.mail_triage.classify",side_effect=self.classification):
+            self.bot.mail.scan("gmail")
+        self.bot.mail.digest()
+        self.bot.deliver()
+        self.assertEqual(self.messages(),[])
+        self.assertIsNotNone(self.bot.mail.view())
+
+    def test_more_email_uses_cached_page_only_and_rejects_non_owner_tap(self):
+        self.bot.mail.scan("gmail")
+        self.mock.rows=[self.fixture(f"normal{i}") for i in range(6)]
+        self.now+=180
+        with patch("nudge.mail_triage.classify",side_effect=self.classification):
+            self.bot.mail.scan("gmail")
+        original_calls=len(self.mock.calls)
+        nav=[b for row in self.bot.mail.view()["reply_markup"]["inline_keyboard"] for b in row
+             if b.get("callback_data")=="v1:m:v:2"]
+        self.assertEqual(len(nav),1)
+        for owner,n in ((999,1),(OWNER,2)):
+            event={"update_id":n,"callback_query":{"id":f"pg{n}","from":{"id":owner,"is_bot":False},
+                "message":{"chat":{"id":OWNER,"type":"private"}},"data":nav[0]["callback_data"]}}
+            self.bot.state.receive([event],self.bot.authorized)
+            self.bot.process()
+        self.bot.deliver()
+        self.assertEqual(len(self.messages()),1)
+        self.assertIn("2/",self.messages()[0]["text"])
+        self.assertEqual(len(self.mock.calls),original_calls)
