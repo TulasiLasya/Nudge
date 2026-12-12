@@ -218,3 +218,19 @@ class DiscoveryTest(unittest.TestCase):
             with redirect_stdout(result):
                 self.assertEqual(main([]),1)
             self.assertIn("0/1",result.getvalue())
+
+    def test_discovery_probe_per_source_omits_manifest_urls(self):
+        from contextlib import redirect_stdout
+        from io import StringIO
+        from unittest.mock import patch
+        from nudge.opportunities import main
+        opener=Mock()
+        opener.open.side_effect=[TimeoutError(),Response(FOSS_EVENTS,atom_fixture())]
+        feed=OpportunityFeed(feeds=("https://public-data.example.org/path-not-for-output",),
+                             discovery=True,opener=opener)
+        with patch.object(OpportunityFeed,"from_config",return_value=feed), redirect_stdout(StringIO()) as out:
+            self.assertEqual(main(["--details"]),1)
+        report=out.getvalue()
+        self.assertIn("manifest 1: could not check",report)
+        self.assertIn("foss: parsed; 0 upcoming records",report)
+        self.assertNotIn("path-not-for-output",report)

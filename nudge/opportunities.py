@@ -103,6 +103,7 @@ class OpportunityFeed:
         self.opener = opener or build_opener(ProxyHandler({}), PublicHTTPS(), NoRedirect())
         self.check_host = check_host
         self.errors = 0
+        self.source_status = ()
 
     @classmethod
     def from_config(cls, config, opener=None, check_host=None):
@@ -188,7 +189,10 @@ class OpportunityFeed:
         topics = self.topics if topics is None else phrases(topics)
         results = {}
         errors = 0
-        for feed in self.feeds:
+        outcome=[]
+        label={row[0]:name for name,row in BUILT_INS.items()}
+        for pos,feed in enumerate(self.feeds,1):
+            source=label.get(feed,f"manifest {pos}") if feed in self.sources else f"manifest {pos}"
             try:
                 if feed in self.sources:
                     found = self._discover(feed, now)
@@ -196,7 +200,9 @@ class OpportunityFeed:
                     found = [self._item(raw, feed, now) for raw in self._get(feed)[:100]]
             except (OSError, ValueError, RecursionError, FeedError, http.client.HTTPException):
                 errors += 1
+                outcome.append((source,None))
                 continue
+            outcome.append((source,sum(item is not None for item in found)))
             for item in found:
                 if item is None:
                     continue
@@ -206,6 +212,7 @@ class OpportunityFeed:
                         continue
                 results.setdefault(item["id"], item)
         self.errors = errors
+        self.source_status = tuple(outcome)
         return sorted(results.values(), key=lambda item: (
             not item["deadline"], item["deadline"] or item.get("deadline_date") or item.get("starts") or "", item["id"]))[:25]
 
@@ -215,7 +222,8 @@ def main(argv=None):
     import argparse
     from .__main__ import config
     parser = argparse.ArgumentParser(description="Check configured public opportunity sources")
-    parser.parse_args(argv)
+    parser.add_argument("--details",action="store_true",help="show results by source without printing feed URLs")
+    args=parser.parse_args(argv)
     try:
         feed = OpportunityFeed.from_config(config())
         if not feed.feeds:
@@ -225,6 +233,10 @@ def main(argv=None):
     except (OSError, ValueError):
         print("Invalid or unreadable discovery configuration. See docs/PROACTIVE-DISCOVERY.md.")
         return 2
+    if args.details:
+        for name,count in feed.source_status:
+            detail="could not check" if count is None else f"parsed; {count} upcoming records"
+            print(f"{name}: {detail}")
     checked = len(feed.feeds)-feed.errors
     print(f"Sources reachable and parsed: {checked}/{len(feed.feeds)}; upcoming records: {len(records)}.")
     return 1 if feed.errors else 0
