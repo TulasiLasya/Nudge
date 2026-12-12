@@ -7,7 +7,6 @@ Nudge can independently check seven fixed public organizer sources without a JSO
 | `foss` | [FOSS United event timeline](https://fossunited.org/events/timeline) and its [official Atom feed](https://fossunited.org/events/timeline/rss.xml), for India-based open-source events. |
 | `gsoc` | [Google Summer of Code's official timeline](https://developers.google.com/open-source/gsoc/timeline) for the dated **contributor** application window. Generic descriptions and organization milestones do not count. GSoC is an online mentorship program, not an internship. [Official eligibility and FAQ](https://developers.google.com/open-source/gsoc/faq#eligibility). |
 | `atcoder` | [AtCoder's upcoming contests](https://atcoder.jp/contests/) for scheduled contest starts. Start time is not a registration deadline; no background alerts are sent for those starts. |
-
 | `cmi` | [Chennai Mathematical Institute](https://www.cmi.ac.in/admissions/internships.php) CS summer internship date. |
 | `icts` | [ICTS-TIFR undergraduate research fellowship](https://icts.res.in/opportunities/snbhatt2027) official applicant deadline for the 2027 edition. |
 | `mlh` | [Major League Hacking's 2027 season calendar](https://www.mlh.com/seasons/2027/events): in-person events listed in India and digital or hybrid events on the first public results page. Preview only. |
@@ -30,7 +29,7 @@ These are opt-in checks, not an open-web search or a comprehensive feed for jobs
 ## Personalize in Telegram
 - `/opportunity_topics Kerala, Python, open source` sets explicit phrases for future previews and checks. A full phrase must match; the list is OR, not AND.
 - `/opportunity_topics` shows the saved override; `/opportunity_topics all` ignores config filters; `/opportunity_topics reset` restores the configured default. This setting is stored locally for your private bot and survives restart. It does not upload your interests, enable any sources or watchers, cancel already queued notices, or resend prior notices.
-- On your deployment host, run `python3 -m nudge.opportunities` from the staged app after enabling at least one source in its private config. Exit 0 means all configured sources could be read and parsed, even if they have zero upcoming entries; exit 1 indicates a source failure and exit 2 indicates missing or invalid configuration. This check needs no BotFather token, OAuth or Gemini key and intentionally ignores topic filters. Check `/opportunities` afterward for the owner-filtered view.
+- On your deployment host, run `python3 -m nudge.opportunities --details` from the staged app after enabling at least one source in its private config. Exit 0 means all configured sources could be read and parsed, even if they have zero upcoming entries; exit 1 indicates a source failure and exit 2 indicates missing or invalid configuration. This check needs no BotFather token, OAuth or Gemini key and intentionally ignores topic filters. Check `/opportunities` afterward for the owner-filtered view.
 
 ## Optional email deadline hints
 
