@@ -14,8 +14,14 @@ from urllib.request import HTTPSHandler, ProxyHandler, Request, build_opener
 
 from .discovery import FOSS_EVENTS, has_phrase, key, parse_foss_atom, phrases
 from .gemini import NoRedirect
+from .program_discovery import ATCODER_CONTESTS, GSOC_TIMELINE, parse_atcoder, parse_gsoc
 
-CATEGORIES = frozenset({"internship", "hackathon", "open-source", "scholarship"})
+CATEGORIES = frozenset({"internship", "hackathon", "open-source", "scholarship", "contest"})
+BUILT_INS = {
+    "foss": (FOSS_EVENTS, "application/atom+xml", parse_foss_atom),
+    "gsoc": (GSOC_TIMELINE, "text/html", parse_gsoc),
+    "atcoder": (ATCODER_CONTESTS, "text/html", parse_atcoder),
+}
 MAX_FEEDS = 3
 MAX_BYTES = 128 * 1024
 MAX_ITEM_AGE_DAYS = 366
@@ -74,18 +80,23 @@ def csv(value):
 
 class OpportunityFeed:
     def __init__(self, feeds=(), *, app_hosts=(), opener=None, check_host=None,
-                 discovery=False, topics=()):
+                 discovery=False, sources=(), topics=()):
         self.feeds = tuple(dict.fromkeys(endpoint(f)[0] for f in feeds))
         if len(self.feeds) > MAX_FEEDS:
             raise ValueError(f"Configure no more than {MAX_FEEDS} opportunity feeds.")
-        if discovery and FOSS_EVENTS not in self.feeds:
-            self.feeds += (FOSS_EVENTS,)
-        self.discovery = discovery
+        names = tuple(dict.fromkeys((("foss",) if discovery else ()) + tuple(sources)))
+        if set(names) - BUILT_INS.keys():
+            raise ValueError("NUDGE_DISCOVERY_SOURCES accepts foss, gsoc, atcoder.")
+        self.sources = {BUILT_INS[name][0]: BUILT_INS[name][1:] for name in names}
         self.topics = phrases(topics)
         self._cache_lock = threading.Lock()
-        self._cache = None
+        self._cache = {}
+        # Do not let built-in HTML sources broaden trusted manifest link hosts.
         self.allowed = {endpoint(f)[1] for f in self.feeds}
+        if FOSS_EVENTS in self.sources:
+            self.allowed.add(endpoint(FOSS_EVENTS)[1])
         self.allowed.update(endpoint("https://" + h)[1] for h in app_hosts)
+        self.feeds = tuple(dict.fromkeys(self.feeds + tuple(self.sources)))
         self.opener = opener or build_opener(ProxyHandler({}), PublicHTTPS(), NoRedirect())
         self.check_host = check_host
         self.errors = 0
@@ -97,6 +108,7 @@ class OpportunityFeed:
             raise ValueError("NUDGE_DISCOVERY_FOSS must be 0 or 1.")
         return cls(csv(config.get("NUDGE_OPPORTUNITY_FEEDS", "")),
                    discovery=discovery == "1",
+                   sources=csv(config.get("NUDGE_DISCOVERY_SOURCES", "")),
                    topics=csv(config.get("NUDGE_OPPORTUNITY_TOPICS", "")),
                    app_hosts=csv(config.get("NUDGE_OPPORTUNITY_HOSTS", "")),
                    opener=opener, check_host=check_host)
@@ -105,7 +117,10 @@ class OpportunityFeed:
         host = endpoint(url)[1]
         if self.check_host is not None and not self.check_host(host):
             raise FeedError("Feed did not resolve to a public endpoint.")
-        request = Request(url, headers={"Accept": accept, "User-Agent": "Nudge-OpportunityFeed/1"})
+        headers = {"Accept": accept, "User-Agent": "Nudge-OpportunityFeed/1"}
+        if accept == "text/html":
+            headers["Accept-Language"] = "en-US,en;q=0.9"
+        request = Request(url, headers=headers)
         with self.opener.open(request, timeout=6) as response:
             if response.geturl() != url:
                 raise FeedError("Redirected opportunity feed.")
@@ -120,15 +135,23 @@ class OpportunityFeed:
             raise FeedError("Opportunity feed had an invalid shape.")
         return value["items"]
 
-    def _discover(self, now):
-        # Telegram on-demand previews and its scheduler can overlap. Reuse a
-        # successful public response for five minutes; re-evaluate dates on every read.
+    def _discover(self, url, now):
+        # Reuse validated public responses; recalculate date filters on every read.
+        accept, parse = self.sources[url]
         with self._cache_lock:
-            if self._cache and time.monotonic() < self._cache[0]:
-                return parse_foss_atom(self._cache[1], endpoint, now)
-            raw = self._download(FOSS_EVENTS, "application/atom+xml")
-            result = parse_foss_atom(raw, endpoint, now)
-            self._cache = (time.monotonic() + 300, raw)
+            cached = self._cache.get(url)
+            if cached and time.monotonic() < cached[0]:
+                if cached[1] is None:
+                    raise FeedError("Recent public discovery check failed.")
+                return parse(cached[1], endpoint, now)
+            try:
+                raw = self._download(url, accept)
+                result = parse(raw, endpoint, now)
+            except (OSError, ValueError, RecursionError, FeedError, http.client.HTTPException):
+                # Protect publishers when an owner retries a failed check immediately.
+                self._cache[url] = (time.monotonic() + 60, None)
+                raise
+            self._cache[url] = (time.monotonic() + 300, raw)
             return result
 
     def _item(self, raw, source, now):
@@ -164,8 +187,8 @@ class OpportunityFeed:
         errors = 0
         for feed in self.feeds:
             try:
-                if self.discovery and feed == FOSS_EVENTS:
-                    found = self._discover(now)
+                if feed in self.sources:
+                    found = self._discover(feed, now)
                 else:
                     found = [self._item(raw, feed, now) for raw in self._get(feed)[:100]]
             except (OSError, ValueError, RecursionError, FeedError, http.client.HTTPException):
@@ -193,7 +216,7 @@ def main(argv=None):
     try:
         feed = OpportunityFeed.from_config(config())
         if not feed.feeds:
-            print("No discovery sources configured. Set NUDGE_DISCOVERY_FOSS=1 to try FOSS United.")
+            print("No discovery sources configured. Try NUDGE_DISCOVERY_SOURCES=foss,gsoc,atcoder.")
             return 2
         records = feed.fetch(topics=())
     except (OSError, ValueError):

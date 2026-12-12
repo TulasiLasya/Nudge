@@ -1,18 +1,26 @@
 # Proactive discovery pilot
 
-Nudge can independently read one known public source, the [FOSS United event timeline](https://fossunited.org/events/timeline). It does not need a JSON manifest for these listings. FOSS United [documents the feed](https://docs.fossunited.org/changelog/); the official feed URL is [its Atom endpoint](https://fossunited.org/events/timeline/rss.xml). This is an opt-in source for Indian open-source events, not a search of all internships, scholarships or hackathons.
+Nudge can independently check three fixed public organizer sources without a JSON manifest, a provider account or a model call:
+
+| Source name | What Nudge can read |
+| --- | --- |
+| `foss` | [FOSS United event timeline](https://fossunited.org/events/timeline) and its [official Atom feed](https://fossunited.org/events/timeline/rss.xml), for India-based open-source events. |
+| `gsoc` | [Google Summer of Code's official timeline](https://developers.google.com/open-source/gsoc/timeline) for the dated **contributor** application window. Generic descriptions and organization milestones do not count. GSoC is an online mentorship program, not an internship. [Official eligibility and FAQ](https://developers.google.com/open-source/gsoc/faq#eligibility). |
+| `atcoder` | [AtCoder's upcoming contests](https://atcoder.jp/contests/) for scheduled contest starts. Start time is not a registration deadline; no background alerts are sent for those starts. |
+
+These are opt-in checks, not an open-web search or a comprehensive feed for jobs, scholarships, research or hackathons.
 
 ## Try it
 
 1. In your private Nudge environment file, set the following. Leave background alerts off for the first preview. This works with `NUDGE_MODE=offline`: no Gemini key or model calls are needed.
    ```dotenv
-   NUDGE_DISCOVERY_FOSS=1
-   NUDGE_OPPORTUNITY_TOPICS=Kerala,Chennai,hackathon
+   NUDGE_DISCOVERY_SOURCES=foss,gsoc,atcoder
+   NUDGE_OPPORTUNITY_TOPICS=Kerala,Chennai,hackathon,GSOC,DSA
    NUDGE_WATCH_OPPORTUNITIES=0
    ```
 2. Restart the existing bot normally. In your private bot chat, send `/opportunities`. Expect up to five matching cards. A discovered event shows the start in your Nudge timezone and either an explicitly labelled deadline or “No explicit registration deadline found.” If there are no matches, clear the topics filter and retry. If a source cannot be reached, the bot reports a partial/source failure rather than misreporting it as no events.
 3. If previews are useful, set `NUDGE_WATCH_OPPORTUNITIES=1` and restart. Existing quiet hours and a maximum of three newly queued alerts per scan still apply. Discovery events without a future, explicit, unambiguous deadline stay in manual previews and do not send alerts. Existing trusted JSON manifests continue to work.
-4. To stop, set both flags to 0. Existing manifest configuration, if any, is separate. The topics setting applies to both manifests and official discovery, as a case-insensitive OR of up to 12 comma-separated whole-word phrases. Discovery matches titles, locations from the feed, and categories; manifests match titles and categories.
+4. To stop, clear `NUDGE_DISCOVERY_SOURCES` and set `NUDGE_DISCOVERY_FOSS=0` and `NUDGE_WATCH_OPPORTUNITIES=0`. The older FOSS flag remains supported. Existing manifest configuration, if any, is separate. The topics setting applies to both manifests and official discovery, as a case-insensitive OR of up to 12 comma-separated whole-word phrases. Discovery matches titles, locations from the feed, and categories; manifests match titles and categories.
 
 ## Personalize in Telegram
 - `/opportunity_topics Kerala, Python, open source` sets explicit phrases for future previews and checks. A full phrase must match; the list is OR, not AND.
@@ -28,6 +36,6 @@ Use `/agenda` after connecting Google Calendar. For the events already in the pr
 
 ## Boundaries
 
-- The discovery adapter contacts only the configured official Atom URL, not event links, tracking URLs, images, or external applicant pages. For external events the preview links back to the official timeline. Source responses are size-capped; the HTTPS connection uses pinned public DNS resolution with TLS verification, disallows redirects and sends no credentials. The latest successful Atom response is reused for five minutes in memory and its dates are checked again on every read.
+- Built-in discovery contacts only the selected official source URLs, not contest details, trackers, images, or applicant pages. For external FOSS events, the preview links back to FOSS United's official timeline. Responses are capped at 128 KiB each; HTTPS pins public DNS resolution, verifies TLS, forbids redirects and sends no credentials. Successful built-in responses are reused for five minutes and filtered by current time on each read; a failed check is cached for one minute. Official page layouts can change and may cause a source check to fail independently.
 - Deadline extraction recognizes clearly labelled application, registration or submission deadlines using ISO timestamps with UTC offset or an English month the parser recognizes, a 24-hour or AM/PM time and a timezone. IST is accepted only for this Indian public feed (not in email). Dates without time and zone, relative phrases, tentative dates, expired and conflicting dates are not promoted. The feed's publication timestamp represents an event start for this adapter, never a registration deadline.
 - There is no page crawl, automated application, eligibility check, calendar write or model reasoning. Alerts correlate matching email titles with local tasks only; arbitrary cross-application inference and broad web discovery remain future work. Feed and email deadlines may change between checks; always confirm with the organizer.
