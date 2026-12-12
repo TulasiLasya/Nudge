@@ -1,0 +1,10 @@
+.env
+.env.*
+!.env.example
+.nudge/
+__pycache__/
+*.py[cod]
+*.sqlite*
+*.db*
+.venv/
+*.pyc

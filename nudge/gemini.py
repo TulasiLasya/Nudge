@@ -1,0 +1,56 @@
+"""Minimal Gemini Developer API transport; no SDK or external dependencies."""
+import json
+import re
+from urllib.error import HTTPError, URLError
+from urllib.request import HTTPRedirectHandler, Request, build_opener
+
+class ProviderError(Exception):
+    """Sanitized provider error, safe to print."""
+
+class NoRedirect(HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None  # Never forward the API key to a different origin.
+
+class Gemini:
+    def __init__(self, key, model, opener=None):
+        if not key or not re.fullmatch(r"[A-Za-z0-9_.-]+", key):
+            raise ValueError("Set GEMINI_API_KEY in your local environment.")
+        if not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9._-]{0,79}", model):
+            raise ValueError("Use a Gemini model ID without a URL or models/ prefix.")
+        self._key = key
+        self.url = (
+            "https://generativelanguage.googleapis.com/v1beta/models/"
+            f"{model}:generateContent"
+        )
+        self.opener = opener or build_opener(NoRedirect())
+
+    def generate(self, body):
+        request = Request(self.url, data=json.dumps(body).encode("utf-8"),
+                          headers={"Content-Type": "application/json", "x-goog-api-key": self._key})
+        try:
+            with self.opener.open(request, timeout=20) as response:
+                raw = response.read(262145)
+                if len(raw) > 262144:
+                    raise ProviderError("Gemini returned an unexpectedly large response.")
+                result = json.loads(raw)
+        except HTTPError as exc:
+            with exc:
+                code = exc.code
+                if code == 429:
+                    raise ProviderError(
+                        "Gemini rate limit reached. Retry later or check your project's quota in AI Studio."
+                    ) from None
+                if code in {401, 403}:
+                    raise ProviderError("Gemini rejected the key or project access. Check AI Studio.") from None
+                if code == 404:
+                    raise ProviderError("Gemini model unavailable. Check GEMINI_MODEL in AI Studio.") from None
+                if code >= 500:
+                    raise ProviderError("Gemini is temporarily unavailable. Retry later.") from None
+                raise ProviderError(f"Gemini rejected the request (HTTP {code}).") from None
+        except (OSError, URLError):
+            raise ProviderError("Could not reach Gemini. Check your connection or use offline mode.") from None
+        except (UnicodeError, ValueError):
+            raise ProviderError("Gemini returned invalid JSON.") from None
+        if not isinstance(result, dict):
+            raise ProviderError("Gemini returned an invalid response.")
+        return result

@@ -1,0 +1,37 @@
+test_automatic_capture_and_duplicate (test_nudge.StoreTest.test_automatic_capture_and_duplicate) ... ok
+test_automatic_capture_can_be_disabled (test_nudge.StoreTest.test_automatic_capture_can_be_disabled) ... ok
+test_concurrent_claim_does_not_duplicate (test_nudge.StoreTest.test_concurrent_claim_does_not_duplicate) ... ok
+test_daily_reminder_skips_backlog_and_keeps_local_time (test_nudge.StoreTest.test_daily_reminder_skips_backlog_and_keeps_local_time) ... ok
+test_duplicate_function_calls_only_one_reminder (test_nudge.StoreTest.test_duplicate_function_calls_only_one_reminder) ... ok
+test_edit_forget_and_clear_are_separate (test_nudge.StoreTest.test_edit_forget_and_clear_are_separate) ... ok
+test_gemini_native_tool_round_trip_and_confirmed_result (test_nudge.StoreTest.test_gemini_native_tool_round_trip_and_confirmed_result) ... ok
+test_goal_progress (test_nudge.StoreTest.test_goal_progress) ... ok
+test_history_retention (test_nudge.StoreTest.test_history_retention) ... ok
+test_invalid_time_and_past_time (test_nudge.StoreTest.test_invalid_time_and_past_time) ... ok
+test_invalid_tool_args_and_dangerous_names_are_rejected (test_nudge.StoreTest.test_invalid_tool_args_and_dangerous_names_are_rejected) ... ok
+test_ist_and_equivalent_utc (test_nudge.StoreTest.test_ist_and_equivalent_utc) ... ok
+test_manual_memory_survives_reopen (test_nudge.StoreTest.test_manual_memory_survives_reopen) ... ok
+test_memory_prompt_is_relevant_and_context_is_opt_in (test_nudge.StoreTest.test_memory_prompt_is_relevant_and_context_is_opt_in) ... ok
+test_negative_current_request_cannot_mutate (test_nudge.StoreTest.test_negative_current_request_cannot_mutate) ... ok
+test_no_mutation_without_current_intent (test_nudge.StoreTest.test_no_mutation_without_current_intent) ... ok
+test_no_usable_candidate_fails_cleanly (test_nudge.StoreTest.test_no_usable_candidate_fails_cleanly) ... ok
+test_one_time_reminder_restarted_and_deduplicated (test_nudge.StoreTest.test_one_time_reminder_restarted_and_deduplicated) ... ok
+test_owner_isolation_in_adapter_and_db (test_nudge.StoreTest.test_owner_isolation_in_adapter_and_db) ... ok
+test_provider_cannot_read_records_without_opt_in (test_nudge.StoreTest.test_provider_cannot_read_records_without_opt_in) ... ok
+test_provider_error_keeps_local_commands_available (test_nudge.StoreTest.test_provider_error_keeps_local_commands_available) ... ok
+test_reminder_cancellation (test_nudge.StoreTest.test_reminder_cancellation) ... ok
+test_secret_stays_local_and_unstored (test_nudge.StoreTest.test_secret_stays_local_and_unstored) ... ok
+test_tasks_with_due_dates_edit_done_and_delete (test_nudge.StoreTest.test_tasks_with_due_dates_edit_done_and_delete) ... ok
+test_ansi_controls_sanitized (test_nudge.TerminalTest.test_ansi_controls_sanitized) ... ok
+test_dotenv_not_executed_and_environment_wins (test_nudge.TerminalTest.test_dotenv_not_executed_and_environment_wins) ... ok
+test_due_worker_reports_once_at_process_entry (test_nudge.TerminalTest.test_due_worker_reports_once_at_process_entry) ... ok
+test_live_terminal_poll_does_not_wait_for_input (test_nudge.TerminalTest.test_live_terminal_poll_does_not_wait_for_input) ... ok
+test_missing_real_key_has_safe_error (test_nudge.TerminalTest.test_missing_real_key_has_safe_error) ... ok
+test_terminal_restart_smoke (test_nudge.TerminalTest.test_terminal_restart_smoke) ... ok
+test_429_403_network_and_invalid_json_are_sanitized (test_nudge.TransportTest.test_429_403_network_and_invalid_json_are_sanitized) ... ok
+test_https_json_request_without_key_in_url (test_nudge.TransportTest.test_https_json_request_without_key_in_url) ... ok
+
+----------------------------------------------------------------------
+Ran 32 tests in 2.460s
+
+OK
