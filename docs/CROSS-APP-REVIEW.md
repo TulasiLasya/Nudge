@@ -15,3 +15,6 @@ The preview checks up to 25 open tasks, lists up to five with dates, reads each 
 
 
 Optional: `/review gmail --memory` checks up to 50 recent explicitly saved local memories for a unique exact match to a selected item's title after normalizing words. This does not send notes to any provider, print note contents, or learn a preference. Without the flag, review does not read memories. Use `/agenda` for busy-time overlaps and verify any date before creating a reminder.
+
+
+When fetched previews uniquely match the same open task, the review compares explicit future dates and flags discrepancies between sources or against the local due date. Different dates may refer to different steps. It does not choose a correct date, fetch additional items, or change the task.

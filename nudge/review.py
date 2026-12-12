@@ -14,6 +14,7 @@ MAX_ROWS = 15
 MAX_TASKS = 25
 MAX_CARDS = 4
 MAX_OPEN = 5
+MAX_COMPARISONS = 3
 HELP = "Use /review for local deadlines, or /review gmail outlook for up to two explicit sources."
 STOP = frozenset("""a about all an and application apply are as assignment at by calendar can check
     closed closes closing confirm deadline deadlines due event exam for from important in is it
@@ -140,6 +141,7 @@ def report(store, connectors, selected=(), *, memory=False):
         parts.append("App connectors are unavailable. See CONNECTORS.md for setup.")
         return "\n".join(parts)
     missing, cards, seen = [], [], set()
+    comparisons = {}
     day=datetime.fromtimestamp(now,store.tz).date()
     memory_keys=set()
     if memory:
@@ -184,6 +186,9 @@ def report(store, connectors, selected=(), *, memory=False):
                              "Date may be changed or uncertain; open the original")
             if related:
                 flags.append(f'Possible match: local task #{related["id"]} {plain(related["title"], 100)}')
+                if hint and hint>=day:
+                    checkpoint=comparisons.setdefault(related["id"], {"task":related, "sources":{}})
+                    checkpoint["sources"].setdefault(source,set()).add(hint)
             if memory_match:
                 flags.append("Title matches a local saved memory. Use /memories to review it privately.")
             if row.get("highlight") and not hint:
@@ -193,6 +198,25 @@ def report(store, connectors, selected=(), *, memory=False):
             card = f'\n{LABELS[source]} · {plain(title, 135) or "(untitled)"}\n' + "\n".join(flags)
             key = (0 if hint and hint>=day else 1 if hint is None else 2, hint or date.max, related is None)
             cards.append((key, card))
+    compared=[]
+    for ident,row in comparisons.items():
+        hints=row["sources"]
+        dates=set().union(*hints.values())
+        task_due=row["task"]["due"]
+        task_day=datetime.fromtimestamp(task_due,store.tz).date() if task_due is not None else None
+        if len(hints)>1 and len(dates)>1:
+            labels=", ".join(f'{LABELS[n]} '+"/".join(d.isoformat() for d in sorted(ds)[:2])
+                             for n,ds in hints.items())
+            compared.append(f'• Task #{ident}: previews mention different dates ({labels}). '
+                            'They may refer to different steps; compare the originals.')
+        elif len(dates)==1 and task_day and task_day not in dates:
+            stated=next(iter(dates)).isoformat()
+            compared.append(f'• Task #{ident}: the local due date is {task_day.isoformat()}, '
+                            f'but a related preview mentions {stated}. Verify before changing it.')
+        if len(compared)==MAX_COMPARISONS:
+            break
+    if compared:
+        parts.extend(["", "Date differences to verify:"]+compared)
     cards.sort(key=lambda pair: pair[0])
     parts.extend(card for _, card in cards[:MAX_CARDS])
     if not cards:

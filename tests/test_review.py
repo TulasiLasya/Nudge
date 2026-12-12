@@ -146,3 +146,26 @@ class ReviewMemoryTests(unittest.TestCase):
         self.assertIn("matches a local saved memory",answer)
         self.assertNotIn("Unread private series",answer)
         self.assertEqual(self.connector.calls,["gmail","gmail"])
+
+class ComparisonTests(unittest.TestCase):
+    setUp = ReviewTests.setUp
+    result = ReviewTests.result
+
+    def test_sources_disagree_without_changing_the_task(self):
+        ident=self.store.add_action("task","Operating Systems Implementation",NOW + 3600)
+        self.connector.data["gmail"]=[item("g","Operating Systems Implementation","Due 2026-12-17")]
+        self.connector.data["outlook"]=[item("o","Operating Systems Implementation","Due 2026-12-18")]
+        before=self.store.actions("task")
+        result=self.result("/review gmail outlook")
+        self.assertIn(f"Task #{ident}: previews mention different dates",result)
+        self.assertIn("Gmail 2026-12-17, Outlook 2026-12-18",result)
+        self.assertEqual(self.connector.calls,["gmail","outlook"])
+        self.assertEqual(before,self.store.actions("task"))
+
+    def test_agreeing_sources_can_differ_from_local_due_date(self):
+        ident=self.store.add_action("task","Discrete Mathematics Assignment",NOW + 3600)
+        for provider in ("gmail","outlook"):
+            self.connector.data[provider]=[item("m","Discrete Mathematics Assignment","Due 2026-12-17")]
+        result=self.result("/review gmail outlook")
+        self.assertIn(f"Task #{ident}: the local due date is",result)
+        self.assertNotIn("previews mention different dates",result)
