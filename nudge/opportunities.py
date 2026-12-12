@@ -8,7 +8,10 @@ import socket
 import ssl
 import threading
 import time
+from dataclasses import dataclass
 from datetime import datetime, timezone
+from email.utils import format_datetime, parsedate_to_datetime
+from urllib.error import HTTPError
 from urllib.parse import urlsplit, urlunsplit
 from urllib.request import HTTPSHandler, ProxyHandler, Request, build_opener
 
@@ -34,12 +37,65 @@ MAX_BYTES = 128 * 1024
 # Retain the tighter cap for every other feed, including custom manifests.
 BUILT_IN_LARGE = {MLH: 384 * 1024, NSP: 384 * 1024}
 MAX_ITEM_AGE_DAYS = 366
+FRESH_SECONDS = 300
+RETRY_SECONDS = 60
+MAX_RETRY_SECONDS = 86400
+ETAG = re.compile(r'(?:W/)?"[\x21\x23-\x7e]{0,160}"\Z')
 HOST = re.compile(r"(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z][a-z0-9-]{1,61}\Z")
 UNSAFE = re.compile(r"[\x00-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]")
 DEADLINE = re.compile(r"\d{4}-\d\d-\d\dT\d\d:\d\d(?::\d\d)?(?:Z|[+-]\d\d:\d\d)\Z")
 
 class FeedError(Exception):
     """Sanitized error; never contains fetched text or credential-like URLs."""
+
+class FeedRetry(FeedError):
+    def __init__(self, retry_seconds):
+        super().__init__("Public source temporarily unavailable.")
+        self.retry_seconds = retry_seconds
+
+
+@dataclass(frozen=True)
+class CachedSource:
+    raw: bytes | None = None
+    validators: tuple[tuple[str, str], ...] = ()
+    fresh_until: float = 0
+    retry_at: float = 0
+
+
+def _http_date(value):
+    if not isinstance(value, str) or not 1 <= len(value) <= 80 or UNSAFE.search(value):
+        return None
+    try:
+        result = parsedate_to_datetime(value)
+        return result.astimezone(timezone.utc) if result.tzinfo else None
+    except (ValueError, TypeError, OverflowError, AttributeError):
+        return None
+
+
+def _conditional_headers(headers):
+    headers = headers or {}
+    validators = []
+    tag = headers.get("ETag")
+    if isinstance(tag, str) and len(tag) <= 164 and ETAG.fullmatch(tag):
+        validators.append(("If-None-Match", tag))
+    modified = _http_date(headers.get("Last-Modified"))
+    if modified is not None:
+        validators.append(("If-Modified-Since", format_datetime(modified, usegmt=True)))
+    return tuple(validators)
+
+
+def _retry_after(headers):
+    value = (headers or {}).get("Retry-After")
+    if not isinstance(value, str) or len(value) > 80 or UNSAFE.search(value):
+        return RETRY_SECONDS
+    value = value.strip()
+    if re.fullmatch(r"[0-9]{1,8}", value):
+        seconds = int(value)
+    else:
+        stamp = _http_date(value)
+        seconds = stamp.timestamp() - time.time() if stamp is not None else RETRY_SECONDS
+    return max(RETRY_SECONDS, min(MAX_RETRY_SECONDS, seconds))
+
 
 def endpoint(value):
     """Exact, uncredentialed HTTPS URI on a public-looking named host."""
@@ -98,7 +154,7 @@ class OpportunityFeed:
             raise ValueError("NUDGE_DISCOVERY_SOURCES accepts "+", ".join(BUILT_INS)+".")
         self.sources = {BUILT_INS[name][0]: BUILT_INS[name][1:] for name in names}
         self.topics = phrases(topics)
-        self._cache_lock = threading.Lock()
+        self._source_locks = {url: threading.Lock() for url in self.sources}
         self._cache = {}
         # Do not let built-in HTML sources broaden trusted manifest link hosts.
         self.allowed = {endpoint(f)[1] for f in self.feeds}
@@ -123,46 +179,71 @@ class OpportunityFeed:
                    app_hosts=csv(config.get("NUDGE_OPPORTUNITY_HOSTS", "")),
                    opener=opener, check_host=check_host)
 
-    def _download(self, url, accept):
+    def _download(self, url, accept, validators=()):
         host = endpoint(url)[1]
         if self.check_host is not None and not self.check_host(host):
             raise FeedError("Feed did not resolve to a public endpoint.")
         headers = {"Accept": accept, "User-Agent": "Nudge-OpportunityFeed/1"}
         if accept == "text/html":
             headers["Accept-Language"] = "en-US,en;q=0.9"
+        headers.update(validators)
         request = Request(url, headers=headers)
         cap = BUILT_IN_LARGE.get(url, MAX_BYTES) if url in self.sources else MAX_BYTES
-        with self.opener.open(request, timeout=6) as response:
-            if response.geturl() != url:
-                raise FeedError("Redirected opportunity feed.")
-            raw = response.read(cap + 1)
+        try:
+            with self.opener.open(request, timeout=6) as response:
+                if response.geturl() != url:
+                    raise FeedError("Redirected opportunity feed.")
+                if getattr(response, "status", None) == 304:
+                    if not validators:
+                        raise FeedError("Unexpected conditional response.")
+                    return None, validators
+                raw = response.read(cap + 1)
+                new = _conditional_headers(getattr(response, "headers", None)) if url in self.sources else ()
+        except HTTPError as err:
+            try:
+                if err.geturl() != url:
+                    raise FeedError("Redirected opportunity feed.") from None
+                if err.code == 304 and validators:
+                    return None, validators
+                if err.code in (429,503):
+                    raise FeedRetry(_retry_after(err.headers)) from None
+                raise FeedError("Public source returned an HTTP error.") from None
+            finally:
+                err.close()
         if len(raw) > cap:
             raise FeedError("Opportunity feed exceeded the size cap.")
-        return raw
+        return raw, new
 
     def _get(self, url):
-        value = json.loads(self._download(url, "application/json"))
+        raw, _ = self._download(url, "application/json")
+        value = json.loads(raw)
         if not isinstance(value, dict) or not isinstance(value.get("items"), list):
             raise FeedError("Opportunity feed had an invalid shape.")
         return value["items"]
 
     def _discover(self, url, now):
-        # Reuse validated public responses; recalculate date filters on every read.
+        # Only refresh the selected source under its own lock. Another command
+        # can read independent cached sources without holding a global I/O lock.
         accept, parse = self.sources[url]
-        with self._cache_lock:
-            cached = self._cache.get(url)
-            if cached and time.monotonic() < cached[0]:
-                if cached[1] is None:
-                    raise FeedError("Recent public discovery check failed.")
-                return parse(cached[1], endpoint, now)
+        with self._source_locks[url]:
+            cached = self._cache.get(url, CachedSource())
+            instant = time.monotonic()
+            if instant < cached.retry_at:
+                raise FeedError("Recent public discovery check failed.")
+            if cached.raw is not None and instant < cached.fresh_until:
+                return parse(cached.raw, endpoint, now)
             try:
-                raw = self._download(url, accept)
+                raw, validators = self._download(url, accept, cached.validators)
+                if raw is None:
+                    raw = cached.raw
+                # Validate a new body before marking it fresh. A previous body
+                # is never shown for a failed refresh, only after an explicit 304.
                 result = parse(raw, endpoint, now)
-            except (OSError, ValueError, RecursionError, FeedError, http.client.HTTPException):
-                # Protect publishers when an owner retries a failed check immediately.
-                self._cache[url] = (time.monotonic() + 60, None)
+            except (OSError, ValueError, RecursionError, FeedError, http.client.HTTPException) as err:
+                retry = err.retry_seconds if isinstance(err, FeedRetry) else RETRY_SECONDS
+                self._cache[url] = CachedSource(cached.raw, cached.validators, retry_at=time.monotonic()+retry)
                 raise
-            self._cache[url] = (time.monotonic() + 300, raw)
+            self._cache[url] = CachedSource(raw, validators, fresh_until=time.monotonic()+FRESH_SECONDS)
             return result
 
     def _item(self, raw, source, now):
