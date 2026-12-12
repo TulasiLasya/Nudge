@@ -1,0 +1,127 @@
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+from nudge.agent import Agent
+from nudge.mail_watch import MailWatch
+from nudge.store import Store
+from nudge.telegram import Telegram
+from test_telegram import API, NOW, OWNER, update
+
+class Provider:
+    def __init__(self):
+        self.rows=[]
+        self.calls=[]
+        self.fail_width=None
+
+    def fetch_mail_since(self,source,start,end):
+        from nudge.connectors import MailWindowIncomplete
+        self.calls.append((source,start,end))
+        if self.fail_width and end-start>self.fail_width:
+            raise MailWindowIncomplete("too many rows")
+        return [r for r in self.rows if start<=r["received_epoch"]<end]
+
+class MailWatcherTests(unittest.TestCase):
+    def setUp(self):
+        d=tempfile.TemporaryDirectory()
+        self.addCleanup(d.cleanup)
+        self.now=NOW
+        self.s=Store(Path(d.name)/"fixture.sqlite",clock=lambda:self.now)
+        self.mock=Provider()
+        self.api=API()
+        self.restart()
+
+    def restart(self):
+        self.bot=Telegram(self.s,Agent(self.s),self.api,OWNER)
+        self.bot.connectors=self.mock
+        self.bot.mail=MailWatch(self.bot,("gmail",),120,0)
+        self.bot.state.put("activated",True)
+        return self.bot.mail
+
+    def messages(self):
+        return [v for method,v in self.api.calls if method=="sendMessage"]
+
+    def fixture(self, raw, now=None):
+        return {"id":raw,"title":f"fixture {raw}","url":f"https://mail.google.com/mail/u/0/#inbox/{raw}",
+                "received_epoch":self.now+30 if now is None else now}
+
+    @staticmethod
+    def classification(source,row,now,profile):
+        ident=row["id"]
+        if ident=="otp":
+            return None
+        return {"title":"Private synthetic subject","category":"academic","priority":"urgent" if ident.startswith("u") else "normal",
+                "score":3,"action":"Reply requested","url":row["url"],"deadline":now+1800,
+                "sender_key":"fingerprint1" if ident!="other" else "fingerprint2"}
+
+    def test_only_new_receipts_profile_and_sent_cursor_survive_restart(self):
+        mail=self.bot.mail
+        self.mock.rows=[self.fixture("historic",self.now-5)]
+        mail.scan("gmail")
+        self.assertEqual(self.mock.calls,[])
+        self.mock.rows.extend(self.fixture(ident) for ident in ("u1","u2","u3","otp","ordinary"))
+        self.now+=180
+        with patch("nudge.mail_triage.classify",side_effect=self.classification) as classify:
+            self.restart().scan("gmail")
+            self.bot.deliver()
+            self.assertEqual(len(self.messages()),2)
+            self.assertTrue(all("Time-sensitive email" in msg["text"] for msg in self.messages()))
+            self.assertTrue(all("Private synthetic subject" not in msg["text"] for msg in self.messages()))
+            self.assertEqual(classify.call_count,5)
+            # Overlap re-fetches the window but should not reclassify old IDs.
+            self.now+=120
+            self.restart().scan("gmail")
+            self.bot.deliver()
+            self.assertEqual(classify.call_count,5)
+            self.bot.mail.digest()
+            self.bot.deliver()
+            self.assertEqual(len(self.messages()),3)
+            self.assertIn("Email digest",self.messages()[-1]["text"])
+            self.assertEqual(len(self.messages()[-1]["reply_markup"]["inline_keyboard"]),2)
+            self.assertNotIn("otp",str(self.messages()))
+
+    def test_quiet_delivery_feedback_and_local_cache(self):
+        self.bot.mail.scan("gmail")
+        self.mock.rows.extend(self.fixture(x) for x in ("u1","other"))
+        self.bot.state.put("quiet",[0,12*60])
+        self.now+=180
+        with patch("nudge.mail_triage.classify",side_effect=self.classification):
+            self.bot.mail.scan("gmail")
+        self.bot.schedule()
+        self.bot.deliver()
+        self.assertEqual(self.messages(),[])
+        payload=self.bot.mail.view()
+        match=__import__("re").search(r"\[([a-f0-9]{16})\]",payload["text"])
+        ident=match[1]
+        self.bot.state.receive([update(f"/email_priority {ident} mute",owner=999)],self.bot.authorized)
+        self.bot.process()
+        self.assertEqual(self.bot.state.get("mail-feedback"),None)
+        self.bot.state.receive([update(f"/email_priority {ident} mute")],self.bot.authorized)
+        self.bot.process()
+        self.assertEqual(len(self.bot.state.get("mail-feedback")),1)
+        self.assertEqual(len(self.bot.mail.view()["reply_markup"]["inline_keyboard"]),1)
+
+    def test_split_incomplete_window_and_never_skip_failed_range(self):
+        before=self.now
+        self.bot.mail.scan("gmail")
+        self.mock.fail_width=40
+        self.now+=480
+        self.bot.mail.scan("gmail")
+        cursor=self.bot.mail.cursor("gmail")
+        self.assertLess(cursor,self.now-60)
+        self.assertGreater(cursor,before)
+        self.mock.fail_width=0.01
+        self.now+=480
+        self.bot.mail.scan("gmail")
+        self.assertEqual(self.bot.mail.cursor("gmail"),cursor)
+
+    def test_email_preview_and_review_do_not_relay_authentication_message(self):
+        report={"id":"otp","title":"Verification code: 316004","detail":"Do not share this code.",
+                "url":"https://mail.google.com/mail/u/0/#inbox/code","when":"today","highlight":True}
+        self.mock.fetch=lambda _: [report]
+        for command in ("/source gmail","/review gmail"):
+            replies=self.bot.message({"text":command})
+            out=str(replies)
+            self.assertNotIn("316004",out)
+            self.assertNotIn("inbox/code",out)

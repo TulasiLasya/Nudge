@@ -1,0 +1,22 @@
+# Read-only email triage for Telegram
+
+Gmail and Outlook monitoring is opt-in and uses the existing OAuth connections. This feature does not send, delete, archive, label, mark messages read, sync attachments or make an AI request. Do not paste tokens into Telegram or commit them. Voice and media are unaffected.
+
+1. Use the provider setup in [CONNECTORS.md](CONNECTORS.md) and validate locally. Existing OAuth refresh in the private token cache is reused wherever the account grants it; if your provider or university blocks refresh/consent, sign in yourself or leave that source disabled. No additional mailbox scopes are required.
+2. In your private Nudge environment file, choose the providers and a digest time:
+   ```dotenv
+   NUDGE_EMAIL_SOURCES=gmail,outlook
+   NUDGE_EMAIL_DIGEST_TIME=08:30
+   NUDGE_WATCH_MINUTES=15
+   ```
+   Time is in your Nudge timezone. Use `off` for the digest time if you do not want a daily push. Leave sources blank to turn monitoring off. A source in this list is not polled again by the older generic watcher.
+3. Restart the one existing Telegram process, send `/start` if needed, then use `/email` after the next poll. The first poll establishes a starting cursor without sending or processing already received mail. New inbox messages after that time are checked on the configured poll interval, not by a provider webhook. Use a new, synthetic non-sensitive message to try it. `/email 2` through `/email 5` shows additional cached results. The **Open Gmail/Outlook email** buttons use vetted provider-record links; they do not click a link inside an email.
+4. Use `/email_priority ID high|normal|mute` from one of the cached summaries to change local ranking for that sender. Nudge stores a limited sender fingerprint and your explicit preference, not a learned identity. This does not change mailbox state, make a sender trusted, or make a message urgent. Maintain interests, skills, career goals and preferences separately in `/profile`; the classifier uses those locally.
+
+## What makes it to your phone
+
+- Deterministic rules look at metadata for academic/course/faculty notices, careers and research, open source, clubs and personal commitments. Newsletter and promotional indicators lower priority. This is not sender authentication, phishing detection, or proof that an opportunity is genuine. No message body, attachments or raw sender address is forwarded or cached by the new watcher.
+- New urgent notices are capped at two per day across providers and require a recent message and a recognized, near-term explicit cutoff with action evidence. A deadline without a precise cutoff, or an email that only sounds urgent, does not qualify. Urgent mentions found during quiet hours go into the digest instead. Ordinary relevant items are grouped into one daily digest, ordered by priority, with up to five items. Push notifications use categories/actions, not quoted subject lines. `/email` on demand may show scrubbed subject lines. Known authentication and account-security signals are excluded from modern and legacy Telegram email previews; this is conservative and may omit legitimate mail.
+- Mail is fetched in bounded receipt windows with a short overlap for delayed results. Durable IDs prevent reclassification on restart. If a provider reports an incomplete window, Nudge tries smaller windows without jumping past them. A sustained burst can delay a scan, and the 48-hour catch-up limit, provider folder rules and publication delays mean this is not a complete archive. The local cache retains at most 1,800 records for up to seven days during scans and exposes only sanitized summaries. Date changes and access changes should be checked in the original conversation.
+
+Automated tests use fake messages and mocks. No live access, email delivery or paid API is needed for this feature.

@@ -155,7 +155,8 @@ class AdvancedTest(unittest.TestCase):
         self.tg.connectors=Connectors()
         self.tg.connectors.items=[record("x")]
         self.feed(update("/source outlook",1))
-        self.assertIn("private body",self.texts()[-1])
+        self.assertIn("Exam notice",self.texts()[-1])
+        self.assertNotIn("private body",self.texts()[-1])
         self.feed(update("/draft Exam | ",2))
         self.assertIn("Provide",self.texts()[-1])
         self.feed(update("/draft Exam | Thanks for the update.",3))

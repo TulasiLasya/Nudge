@@ -126,6 +126,10 @@ class Alerts:
             for row in records:
                 if not row.get("highlight"):
                     continue
+                if is_email:
+                    from .mail_triage import sensitive
+                    if sensitive(row):
+                        continue
                 ident=sha256((str(row["id"])+"\n"+str(row.get("when",""))+"\n"
                               +str(row.get("detail",""))).encode()).hexdigest()
                 key=f"watch-alert:{source}:{ident}"

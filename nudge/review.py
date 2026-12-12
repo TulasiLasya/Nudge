@@ -166,6 +166,10 @@ def report(store, connectors, selected=(), *, memory=False):
                     or not row["id"] or (source,row["id"]) in seen):
                 continue
             seen.add((source,row["id"]))
+            if source in {"gmail","outlook"}:
+                from .mail_triage import sensitive
+                if sensitive(row):
+                    continue
             title, detail = row.get("title"), row.get("detail")
             hint, can_hint = (deadline_hint(title, detail) if source in {"gmail","outlook","drive"}
                               else (None, True))

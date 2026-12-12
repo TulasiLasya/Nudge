@@ -11,6 +11,7 @@ from .__main__ import boolean, config
 from .alerts import selected
 from .opportunities import OpportunityFeed
 from .gemini import Gemini
+from .mail_watch import configured as email_sources, digest_minute as email_digest_minute
 from .telegram import positive_id
 from .telegram_api import BotAPI
 
@@ -94,6 +95,8 @@ def check(home):
                     "NUDGE_AUTO_MEMORY", "NUDGE_SHARE_CONTEXT", "NUDGE_TELEGRAM_MEDIA",
                     "NUDGE_WATCH_OPPORTUNITIES", "NUDGE_DEADLINE_HINTS")))
             record("opportunity_config", lambda: OpportunityFeed.from_config(conf))
+            record("email_sources",lambda: email_sources(conf["NUDGE_EMAIL_SOURCES"]) is not None)
+            record("email_digest_time",lambda: (email_digest_minute(conf["NUDGE_EMAIL_DIGEST_TIME"]),))
             record("watch_sources", lambda: selected(conf["NUDGE_WATCH_SOURCES"]) is not None)
             record("media_mode", lambda: conf["NUDGE_TELEGRAM_MEDIA"] != "1"
                    or conf["NUDGE_MODE"] == "gemini")

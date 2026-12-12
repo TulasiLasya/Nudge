@@ -36,6 +36,7 @@ COMMANDS = [
     ("start","Open the private menu"), ("tasks","List tasks"), ("reminders","List reminders"),
     ("memories","View saved memories"), ("memory_status","See what is local or shared"),
     ("briefing","Show a local briefing"), ("agenda","Show tasks and upcoming calendar items"),
+    ("email","Summarize recently monitored email"),
     ("source","Preview a connected application"), ("review","Review open deadlines and selected apps"),
     ("opportunities","List upcoming dates from trusted feeds"),
     ("opportunity_topics","View or set topics for discovery"), ("help","Show commands"),
@@ -74,6 +75,7 @@ class Telegram:
         self.usage = None
         self.media = self.connectors = self.alerts = None
         self.watch_opportunities = False
+        self.mail = None
 
     def authorized(self, update):
         """Require the configured person in a private one-to-one chat, including callbacks."""
@@ -214,6 +216,13 @@ class Telegram:
             if self.media is None:
                 return self.texts("Voice is off. See the media setup guide.")
             return [("sendVoice",{"chat_id":self.owner_id},self.media.speak(arg))]
+        if verb in {"/email","/email_priority"}:
+            if self.mail is None:
+                return self.texts("Email monitoring is off. See docs/EMAIL-WATCH.md to configure Gmail or Outlook.")
+            if verb=="/email_priority":
+                return self.texts(self.mail.priority(arg))
+            payload=self.mail.view(arg)
+            return [("sendMessage",payload,None)] if payload else self.texts("No cached email summaries on this page.")
         if verb in {"/review", "/deadlines"}:
             from .review import report, source_args
             try:
@@ -230,7 +239,11 @@ class Telegram:
             if not self.connectors or arg not in {"gmail","outlook","github","calendar","drive"}:
                 return self.texts("Use /source gmail|outlook|github|calendar|drive. See CONNECTORS.md to opt in.")
             try:
-                return self.texts(render(self.connectors.fetch(arg)))
+                rows=self.connectors.fetch(arg)
+                if arg in {"gmail","outlook"}:
+                    from .mail_triage import sensitive
+                    rows=[{**r,"detail":""} for r in rows if not sensitive(r)]
+                return self.texts(render(rows))
             except ConnectorError as error:
                 return self.texts(str(error))
         if verb=="/draft":
@@ -320,6 +333,8 @@ class Telegram:
             text=f'Reminder #{row["id"]}: {row["title"]}\nDue {self.store.display(row["next_due"])}'
             self.state.enqueue(key,"sendMessage",{"chat_id":self.owner_id,"text":text},db)
         self.store.claim_due(enqueue)
+        if self.mail is not None:
+            self.mail.digest()
         briefing = self.state.get("briefing")
         today=moment.date().isoformat()
         if (not quiet and briefing is not None and minute >= briefing
@@ -377,7 +392,15 @@ class Telegram:
 
     def background_alerts(self,stop):
         while not stop.is_set():
-            if self.state.get("activated",False) and not self.notifications()[2]:
+            if self.mail is not None and self.state.get("activated",False):
+                for source in self.mail.sources:
+                    if stop.is_set():
+                        break
+                    try:
+                        self.mail.scan(source)
+                    except (OSError,ValueError,sqlite3.Error):
+                        LOG.warning("Scheduled mail metadata could not be checked")
+            if self.alerts and self.state.get("activated",False) and not self.notifications()[2]:
                 sources=list(self.alerts.watches)
                 if self.watch_opportunities:
                     sources.append("opportunities")
@@ -405,7 +428,7 @@ class Telegram:
         mode="polling" if polling else "webhook"
         self.health.mark(mode)
         watcher=None
-        if self.alerts and (self.alerts.watches or self.watch_opportunities):
+        if self.mail is not None or (self.alerts and (self.alerts.watches or self.watch_opportunities)):
             watcher=Thread(target=self.background_alerts,args=(stop,),daemon=True)
             watcher.start()
         backoff=1
@@ -454,6 +477,7 @@ def build(conf, db=None):
     from .alerts import Alerts, selected
     from .connectors import Connectors
     from .media import Media
+    from .mail_watch import MailWatch, configured, digest_minute
     from .opportunities import OpportunityFeed
     bot=Telegram(store,agent,api,owner,hashlib.sha256(token.encode()).hexdigest()[:20])
     bot.health=Heartbeat(conf.get("NUDGE_HEALTH_FILE"),store.clock)
@@ -463,8 +487,12 @@ def build(conf, db=None):
     if not re.fullmatch(r"\d{2,4}",raw) or not 15<=int(raw)<=1440:
         raise ValueError("NUDGE_WATCH_MINUTES must be 15 to 1440.")
     feed=OpportunityFeed.from_config(conf)
-    bot.alerts=Alerts(bot,bot.connectors,feed,selected(conf["NUDGE_WATCH_SOURCES"]),int(raw)*60,
+    email_sources=configured(conf.get("NUDGE_EMAIL_SOURCES",""))
+    watch_names=tuple(name for name in selected(conf["NUDGE_WATCH_SOURCES"]) if name not in email_sources)
+    bot.alerts=Alerts(bot,bot.connectors,feed,watch_names,int(raw)*60,
                       deadline_hints=boolean(conf,"NUDGE_DEADLINE_HINTS"))
+    if email_sources:
+        bot.mail=MailWatch(bot,email_sources,int(raw)*60,digest_minute(conf.get("NUDGE_EMAIL_DIGEST_TIME","08:30")))
     bot.watch_opportunities=boolean(conf,"NUDGE_WATCH_OPPORTUNITIES")
     if boolean(conf,"NUDGE_TELEGRAM_MEDIA"):
         if provider is None:
