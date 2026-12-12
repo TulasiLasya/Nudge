@@ -27,6 +27,10 @@ MAIL_PAGE_SIZE = 25
 MAIL_MAX_PAGES = 4
 MAIL_MAX_ROWS = MAIL_PAGE_SIZE * MAIL_MAX_PAGES
 MAIL_FETCH_BUDGET = 40
+GMAIL_BASE = "/gmail/v1/users/me/messages"
+GMAIL_SEARCH_LIMIT = 12
+GMAIL_SEARCH_QUERY_CHARS = 240
+GMAIL_SEARCH_BUDGET = 25
 MAX_RECEIPT_EPOCH = 253402300798  # End of Python and provider's Gregorian range.
 ADDRESS = re.compile(r"[A-Za-z0-9.!#$%&'*+/=?^_~-]{1,64}@[A-Za-z0-9.-]{1,190}\.[A-Za-z]{2,63}\Z")
 LIST_ID = re.compile(r"[A-Za-z0-9.-]{1,200}\.[A-Za-z0-9.-]{1,63}\Z")
@@ -34,6 +38,9 @@ GRAPH_MAIL_ID = re.compile(r"[A-Za-z0-9_+=/-]{1,1024}\Z")
 
 class ConnectorError(Exception):
     """Safe to show in local UI or to the authenticated owner."""
+
+class ConnectorNotFound(ConnectorError):
+    pass
 
 class ConnectorRateLimit(ConnectorError):
     pass
@@ -186,6 +193,26 @@ def receipt(source, ident, title, epoch, sender_name, sender_email, headers, url
                 sender_email=sender_email, list_id=list_id, has_list_unsubscribe=unsubscribe, is_bulk=bulk,
                 is_promotion=promotion, is_important=important)
 
+def gmail_metadata_query():
+    return {"format":"metadata", "metadataHeaders":MAIL_METADATA_HEADERS,
+            "fields":"id,internalDate,labelIds,payload(headers(name,value))"}
+
+def gmail_receipt(data, ident, *, folder="inbox"):
+    if not isinstance(data, dict) or data.get("id") != ident:
+        raise MailWindowIncomplete("Gmail returned inconsistent message metadata.")
+    value = data.get("internalDate")
+    if (not isinstance(value, str) or not re.fullmatch(r"\d{1,15}", value, re.ASCII)
+            or not valid_epoch(int(value) / 1000)):
+        raise MailWindowIncomplete("Gmail message receipt timestamp is unavailable.")
+    epoch = int(value) / 1000
+    label_values = data.get("labelIds")
+    labels = {x for x in label_values if isinstance(x, str)} if isinstance(label_values, list) else set()
+    meta = mail_headers(rows(data.get("payload"), "headers"))
+    sender_name, sender_email = mail_sender(meta.get("from", ""))
+    return receipt("gmail", ident, meta.get("subject"), epoch, sender_name, sender_email, meta,
+                   f"https://mail.google.com/mail/u/0/#{folder}/{ident}",
+                   important="IMPORTANT" in labels, promotion="CATEGORY_PROMOTIONS" in labels)
+
 def draft_reply(subject, body):
     """A local draft template; no provider can write, draft, or send remotely."""
     subject, body = clean(subject, 160), clean(body, 1000)
@@ -239,6 +266,62 @@ class Connectors:
         records = self._gmail_receipts(since, until, read) if source == "gmail" else self._outlook_receipts(since, until, read)
         return sorted(records, key=lambda row: (row["received_epoch"], row["id"]))
 
+    def search_gmail(self, query):
+        """Search one bounded Gmail history page from a trusted local query parser.
+
+        Returns (metadata_rows, truncated); no body, attachment or mailbox mutation.
+        This method deliberately does not change receipt-window cursors or watches.
+        """
+        if (not isinstance(query, str) or not query.strip()
+                or len(query) > GMAIL_SEARCH_QUERY_CHARS or not query.isprintable()):
+            raise ConnectorError("Gmail search needs a short printable query from the local parser.")
+        try:
+            token = self.tokens("gmail")
+        except OAuthError as exc:
+            raise ConnectorError(str(exc)) from None
+        if not token:
+            raise ConnectorError("Gmail is not authenticated for historical search.")
+        deadline = time.monotonic() + GMAIL_SEARCH_BUDGET
+        page = self.get("gmail", GMAIL_BASE, {
+            "q":query.strip(), "maxResults":GMAIL_SEARCH_LIMIT, "includeSpamTrash":"false",
+            "fields":"messages(id),nextPageToken",
+        }, token=token, timeout=min(8, GMAIL_SEARCH_BUDGET))
+        if not isinstance(page, dict) or "error" in page:
+            raise ConnectorError("Gmail returned unrecognized search results.")
+        matches = page.get("messages", [])
+        if not isinstance(matches, list):
+            raise ConnectorError("Gmail returned malformed search results.")
+        truncated = len(matches) > GMAIL_SEARCH_LIMIT or "nextPageToken" in page
+        selected = set()
+        output = []
+        for candidate in matches[:GMAIL_SEARCH_LIMIT]:
+            ident = candidate.get("id") if isinstance(candidate, dict) else None
+            if not permitted_id(ident):
+                truncated = True
+                continue
+            if ident in selected:
+                continue
+            selected.add(ident)
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                truncated = True
+                break
+            try:
+                info = self.get("gmail", f"{GMAIL_BASE}/{ident}", gmail_metadata_query(),
+                                token=token, timeout=min(8, remaining))
+                row = gmail_receipt(info, ident, folder="all")
+            except (ConnectorNotFound, MailWindowIncomplete):
+                truncated = True
+                continue
+            # A message may have moved since the list request; don't surface trash/spam.
+            labels = info.get("labelIds")
+            if isinstance(labels, list) and ("SPAM" in labels or "TRASH" in labels):
+                truncated = True
+                continue
+            output.append(row)
+        output.sort(key=lambda row: (-row["received_epoch"], row["id"]))
+        return output, truncated
+
     def get(self, source, path, query=None, *, token=None, binary=False, accept=None,
             timeout=12, continuation=None, immutable_mail_ids=False):
         if not re.fullmatch(r"/[A-Za-z0-9_./%-]+", path) or path.startswith("//"):
@@ -278,7 +361,8 @@ class Connectors:
             detail = ("Check account consent and authorized scopes." if code in (401, 403) else
                       "Check the configured repository or file ID." if code == 404 else
                       "Try again later.")
-            raise ConnectorError(f"{source} returned {code}. {detail}") from None
+            failure = ConnectorNotFound if code == 404 else ConnectorError
+            raise failure(f"{source} returned {code}. {detail}") from None
         except (URLError, OSError, ValueError, HTTPException, RecursionError):
             raise ConnectorError(f"Unable to read {source} right now.") from None
 
@@ -314,26 +398,10 @@ class Connectors:
             raise MailWindowIncomplete("Gmail exceeded the mail receipt page cap. Shorten the window.")
         output = []
         for ident in sorted(ids):
-            data = read(base + "/" + ident, {
-                "format":"metadata", "metadataHeaders":MAIL_METADATA_HEADERS,
-                "fields":"id,internalDate,labelIds,payload(headers(name,value))",
-            })
-            if not isinstance(data, dict) or data.get("id") != ident:
-                raise MailWindowIncomplete("Gmail returned inconsistent message metadata.")
-            value = data.get("internalDate")
-            if (not isinstance(value, str) or not re.fullmatch(r"\d{1,15}", value, re.ASCII)
-                    or not valid_epoch(int(value) / 1000)):
-                raise MailWindowIncomplete("Gmail message receipt timestamp is unavailable.")
-            epoch = int(value) / 1000
-            if not since <= epoch < until:
-                continue
-            label_values = data.get("labelIds")
-            labels = set(x for x in label_values if isinstance(x, str)) if isinstance(label_values, list) else set()
-            meta = mail_headers(rows(data.get("payload"), "headers"))
-            sender_name, sender_email = mail_sender(meta.get("from", ""))
-            output.append(receipt("gmail", ident, meta.get("subject"), epoch, sender_name, sender_email, meta,
-                                  "https://mail.google.com/mail/u/0/#inbox/" + ident,
-                                  important="IMPORTANT" in labels, promotion="CATEGORY_PROMOTIONS" in labels))
+            data = read(base + "/" + ident, gmail_metadata_query())
+            row = gmail_receipt(data, ident)
+            if since <= row["received_epoch"] < until:
+                output.append(row)
         return output
 
     def _outlook_receipts(self, since, until, read):
