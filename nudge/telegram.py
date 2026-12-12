@@ -6,18 +6,20 @@ import logging
 import os
 import re
 import secrets
+import signal
 import sqlite3
 import time
-from contextlib import contextmanager
 from datetime import datetime
 from threading import Event, Thread
 from urllib.parse import urlsplit
 
-import fcntl
 
 from .__main__ import boolean, config
 from .agent import Agent
 from .gemini import Gemini, ProviderError
+from .health import Heartbeat
+from .locking import single_worker
+from .usage import Usage
 from .store import Store
 from .telegram_api import BotAPI, BotError
 from .telegram_state import State
@@ -31,9 +33,10 @@ MENU = {"inline_keyboard": [
 COMMANDS = [
     ("start","Open the private menu"), ("tasks","List tasks"), ("reminders","List reminders"),
     ("memories","View saved memories"), ("memory_status","See what is local or shared"),
-    ("briefing","Show a local briefing"), ("source","Preview a connected application"),
+    ("briefing","Show a local briefing"), ("agenda","Show tasks and upcoming calendar items"),
+    ("source","Preview a connected application"),
     ("opportunities","List upcoming dates from trusted feeds"), ("help","Show commands"),
-    ("status","Check delivery status"),
+    ("status","Check delivery status"), ("usage","Check Gemini budget"),
 ]
 RECALL = re.compile(r"^(?:do you remember anything|what (?:do you remember|did i tell you)|"
                     r"what do you know about me)\b", re.I)
@@ -63,7 +66,9 @@ class Telegram:
     def __init__(self, store, agent, api, owner_id, namespace="telegram"):
         self.store, self.agent, self.api, self.owner_id = store,agent,api,owner_id
         self.state = State(store, f"{namespace}:{owner_id}")
-        self.sleep = time.sleep
+        self.stop = Event()
+        self.health = Heartbeat(None, store.clock)
+        self.usage = None
         self.media = self.connectors = self.alerts = None
         self.watch_opportunities = False
 
@@ -106,8 +111,14 @@ class Telegram:
         goals = [x for x in self.store.actions("goal") if x["status"] == "open"][:3]
         rems = [x for x in self.store.reminders() if x["state"] == "active"][:5]
         lines = [dt.strftime("Briefing · %a %d %b")]
-        lines += ["\nOpen tasks:"] + [f'#{x["id"]} {x["title"]}'
-                 + (f' ({self.store.display(x["due"])})' if x["due"] else "") for x in tasks] if tasks else ["No open tasks."]
+        def task_line(row):
+            due=row["due"]
+            label=""
+            if due is not None:
+                local=datetime.fromtimestamp(due,self.store.tz)
+                label="OVERDUE · " if due<self.store.clock() else ("TODAY · " if local.date()==dt.date() else "")
+            return f'{label}#{row["id"]} {row["title"]}' + (f' ({self.store.display(due)})' if due else "")
+        lines += ["\nOpen tasks:"] + [task_line(x) for x in tasks] if tasks else ["No open tasks."]
         if goals:
             lines += ["\nGoals:"] + [x["title"] for x in goals]
         if rems:
@@ -130,7 +141,7 @@ class Telegram:
         if verb in {"/start","/menu"}:
             return self.texts("Nudge is connected to this private chat. Try /task Read DAA or /help.", True)
         if verb == "/help":
-            return self.texts("Telegram: /briefing, /briefing_time HH:MM|off, /quiet HH:MM HH:MM|off,\n"
+            return self.texts("Telegram: /briefing, /agenda, /briefing_time HH:MM|off, /quiet HH:MM HH:MM|off,\n"
                               "/memory_status, /source NAME, /opportunities, /draft SUBJECT | POINTS, "
                               "/say TEXT and /status. Local Nudge commands also work.\n\n"
                               + self.agent.command("/help"))
@@ -143,6 +154,19 @@ class Telegram:
                               "or /forget ID confirm to remove it.")
         if verb == "/briefing":
             return self.texts(self.briefing())
+        if verb == "/agenda":
+            from .connectors import ConnectorError, render
+            agenda=self.briefing()
+            if self.connectors is not None:
+                try:
+                    rows=self.connectors.fetch("calendar")
+                    if rows:
+                        agenda+="\n\nPrimary calendar (next 48h):\n"+render(rows[:6],max_chars=1500)
+                    else:
+                        agenda+="\n\nNo matching events on the primary calendar."
+                except ConnectorError:
+                    agenda+="\n\nCalendar not available. See /source calendar for setup."
+            return self.texts(agenda)
         if verb == "/briefing_time":
             if not arg:
                 val = self.state.get("briefing")
@@ -159,6 +183,8 @@ class Telegram:
                 raise ValueError("Use /quiet HH:MM HH:MM, with distinct times, or /quiet off.")
             self.state.put("quiet",vals)
             return self.texts("Quiet hours off." if vals is None else "Quiet hours set. Proactive messages wait; direct replies still work.")
+        if verb == "/usage":
+            return self.texts(self.usage.summary() if self.usage else "Gemini is off.")
         if verb == "/status":
             issues = self.state.issues()
             return self.texts("Delivery queue: " + ", ".join(f"{k} {issues.get(k,0)}"
@@ -201,6 +227,8 @@ class Telegram:
     def process(self):
         done=0
         for _ in range(6):
+            if self.stop.is_set():
+                break
             item = self.state.next_update()
             if item is None:
                 break
@@ -238,7 +266,11 @@ class Telegram:
 
     def deliver(self):
         quiet=self.notifications()[2]
+        if self.state.get("send-pause",0) > self.store.clock():
+            return
         for _ in range(12):
+            if self.stop.is_set():
+                break
             row=self.state.next_delivery(quiet)
             if row is None:
                 break
@@ -246,7 +278,9 @@ class Telegram:
                 self.api.request(row["method"],json.loads(row["payload"]),upload=row["blob"])
             except BotError as error:
                 if error.status==429 and row["attempt"] < 6:
-                    self.state.settle(row,"queued",retry_in=error.retry_after or 30)
+                    pause = error.retry_after or 30
+                    self.state.put("send-pause",self.store.clock()+pause)
+                    self.state.settle(row,"queued",retry_in=pause)
                     return
                 outcome="uncertain" if error.status==0 or error.status>=500 else "failed"
                 self.state.settle(row,outcome)
@@ -260,11 +294,12 @@ class Telegram:
         self.process()
         self.schedule()
         self.deliver()
-        if polling:
+        if polling and not self.stop.is_set():
             updates=self.api.request("getUpdates",{"offset":self.state.offset(),"timeout":8,
                                                     "limit":30,"allowed_updates":UPDATES},timeout=13)
             if isinstance(updates,list):
                 self.state.receive(updates,self.authorized,polling=True)
+                self.health.mark("polling",telegram_ok=True)
 
     def background_alerts(self,stop):
         while not stop.is_set():
@@ -292,44 +327,39 @@ class Telegram:
             LOG.warning("The Telegram menu could not be registered; typed commands remain usable.")
         LOG.info("Telegram %s ready. Send /start from your authorized private chat.",
                  "poller" if polling else "webhook worker")
-        stop=Event()
+        stop=self.stop
+        mode="polling" if polling else "webhook"
+        self.health.mark(mode)
         watcher=None
         if self.alerts and (self.alerts.watches or self.watch_opportunities):
             watcher=Thread(target=self.background_alerts,args=(stop,),daemon=True)
             watcher.start()
         backoff=1
         try:
-            while True:
+            while not stop.is_set():
+                self.health.mark(mode)
                 try:
                     self.cycle(polling)
                     if not polling:
-                        self.sleep(1)
+                        last=self.health.last_ok
+                        if last is None or self.store.clock()-last>=120:
+                            self.api.request("getMe")
+                            self.health.mark(mode,telegram_ok=True)
+                        stop.wait(1)
                     backoff=1
                 except BotError as err:
                     if err.status in (401,403,404,409):
                         raise
                     wait=err.retry_after if err.status==429 else backoff
                     LOG.warning("Telegram retry in %s seconds (status %s)",wait,err.status)
-                    self.sleep(wait)
+                    stop.wait(wait)
                     backoff=min(backoff*2,60)
         finally:
             stop.set()
             if watcher is not None:
                 watcher.join(timeout=2)
+            self.health.mark("stopped")
 
-@contextmanager
-def single_worker(db_path):
-    # One scheduler/Telegram worker per database. A legacy terminal scheduler does not honor this lock.
-    path=str(db_path)+".telegram.lock"
-    fd=os.open(path,os.O_CREAT|os.O_RDWR|os.O_NOFOLLOW,0o600)
-    try:
-        try:
-            fcntl.flock(fd,fcntl.LOCK_EX|fcntl.LOCK_NB)
-        except BlockingIOError:
-            raise ValueError("Another Telegram worker is using this database.") from None
-        yield
-    finally:
-        os.close(fd)
 
 def build(conf, db=None):
     owner=positive_id(conf["TELEGRAM_OWNER_ID"])
@@ -339,7 +369,8 @@ def build(conf, db=None):
     mode=conf["NUDGE_MODE"]
     if mode not in {"gemini","offline"}:
         raise ValueError("NUDGE_MODE must be offline or gemini.")
-    provider=Gemini(conf["GEMINI_API_KEY"],conf["GEMINI_MODEL"]) if mode=="gemini" else None
+    usage=Usage.from_config(store,conf) if mode=="gemini" else None
+    provider=Gemini(conf["GEMINI_API_KEY"],conf["GEMINI_MODEL"],usage=usage) if mode=="gemini" else None
     agent=Agent(store,provider,auto_memory=boolean(conf,"NUDGE_AUTO_MEMORY"),
                 share_context=boolean(conf,"NUDGE_SHARE_CONTEXT"))
     from .alerts import Alerts, selected
@@ -347,6 +378,8 @@ def build(conf, db=None):
     from .media import Media
     from .opportunities import OpportunityFeed
     bot=Telegram(store,agent,api,owner,hashlib.sha256(token.encode()).hexdigest()[:20])
+    bot.health=Heartbeat(conf.get("NUDGE_HEALTH_FILE"),store.clock)
+    bot.usage=usage
     bot.connectors=Connectors()
     raw=conf["NUDGE_WATCH_MINUTES"]
     if not re.fullmatch(r"\d{2,4}",raw) or not 15<=int(raw)<=1440:
@@ -357,7 +390,7 @@ def build(conf, db=None):
     if boolean(conf,"NUDGE_TELEGRAM_MEDIA"):
         if provider is None:
             raise ValueError("Telegram media requires Gemini mode; leave NUDGE_TELEGRAM_MEDIA=0 for offline.")
-        tts=Gemini(conf["GEMINI_API_KEY"],conf["NUDGE_TTS_MODEL"],max_response=6_000_000) if conf["NUDGE_TTS_MODEL"] else None
+        tts=Gemini(conf["GEMINI_API_KEY"],conf["NUDGE_TTS_MODEL"],max_response=6_000_000,usage=usage) if conf["NUDGE_TTS_MODEL"] else None
         bot.media=Media(api,provider,tts,conf["NUDGE_TTS_VOICE"])
     return bot
 
@@ -411,6 +444,8 @@ def main(argv=None):
                 print("Webhook registered.")
             return 0
         bot=build(conf,args.db)
+        signal.signal(signal.SIGTERM,lambda *_: bot.stop.set())
+        signal.signal(signal.SIGINT,lambda *_: bot.stop.set())
         with single_worker(bot.store.path):
             if args.webhook:
                 from .webhook import run_webhook

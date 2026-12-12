@@ -1,0 +1,10 @@
+[Unit]
+Description=Check Nudge health every two minutes
+
+[Timer]
+OnActiveSec=3min
+OnUnitActiveSec=2min
+AccuracySec=10sec
+
+[Install]
+WantedBy=timers.target

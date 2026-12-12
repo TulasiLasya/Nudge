@@ -1,0 +1,12 @@
+[Unit]
+Description=Check Nudge heartbeat and SQLite health
+
+[Service]
+Type=oneshot
+WorkingDirectory=%h/.local/share/nudge/app
+ExecStart=/usr/bin/python3 -m nudge.ops health
+Environment="NUDGE_DB=%h/.local/state/nudge/data.sqlite3"
+Environment="NUDGE_HEALTH_FILE=%h/.local/state/nudge/health.json"
+UMask=0077
+NoNewPrivileges=true
+TimeoutStartSec=25

@@ -109,7 +109,7 @@ class State:
         with self.s.db() as db:
             db.execute("BEGIN IMMEDIATE")
             row = db.execute("SELECT * FROM tg_outbox WHERE ns=? AND status='queued' AND ready<=? "
-                             "AND (?=0 OR key LIKE 'update:%') ORDER BY created,key LIMIT 1",
+                             "AND (?=0 OR key LIKE 'update:%') ORDER BY ready,rowid LIMIT 1",
                              (self.ns,self.s.clock(),int(quiet))).fetchone()
             if not row:
                 return None

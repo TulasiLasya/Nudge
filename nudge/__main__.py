@@ -11,12 +11,16 @@ from zoneinfo import ZoneInfoNotFoundError
 from .agent import Agent
 from .gemini import Gemini
 from .store import Store
+from .usage import Usage
+from .locking import single_worker
 
 DEFAULTS = {
     "NUDGE_MODE": "offline", "NUDGE_DB": ".nudge/data.sqlite3",
     "NUDGE_TIMEZONE": "Asia/Kolkata", "NUDGE_AUTO_MEMORY": "1",
     "NUDGE_SHARE_CONTEXT": "0", "GEMINI_MODEL": "gemini-3.1-flash-lite",
     "GEMINI_API_KEY": "",
+    "NUDGE_GEMINI_DAILY_CALLS": "75", "NUDGE_GEMINI_DAILY_KNOWN_TOKENS": "50000",
+    "NUDGE_HEALTH_FILE": "",
     "TELEGRAM_BOT_TOKEN": "", "TELEGRAM_OWNER_ID": "",
     "TELEGRAM_WEBHOOK_SECRET": "", "TELEGRAM_WEBHOOK_PORT": "8080",
     "NUDGE_TELEGRAM_MEDIA": "0", "NUDGE_TTS_MODEL": "", "NUDGE_TTS_VOICE": "Kore",
@@ -110,16 +114,19 @@ def main(argv=None):
         if mode not in {"offline", "gemini"}:
             raise ValueError("NUDGE_MODE must be offline or gemini.")
         store = Store(args.db or conf["NUDGE_DB"], timezone=conf["NUDGE_TIMEZONE"])
-        provider = Gemini(conf["GEMINI_API_KEY"], conf["GEMINI_MODEL"]) if mode == "gemini" else None
+        usage = Usage.from_config(store,conf) if mode == "gemini" else None
+        provider = Gemini(conf["GEMINI_API_KEY"], conf["GEMINI_MODEL"],usage=usage) if mode == "gemini" else None
         agent = Agent(store, provider, auto_memory=boolean(conf, "NUDGE_AUTO_MEMORY"),
                       share_context=boolean(conf, "NUDGE_SHARE_CONTEXT"))
         console = Terminal(store, agent)
-        if args.check_due:
-            console.notices()
-        elif args.once is not None:
+        if args.once is not None:
             print(safe_terminal(agent.handle(store.owner, args.once)))
         else:
-            console.start(mode)
+            with single_worker(store.path):
+                if args.check_due:
+                    console.notices()
+                else:
+                    console.start(mode)
         return 0
     except ZoneInfoNotFoundError:
         print("Invalid NUDGE_TIMEZONE or missing system timezone data (tzdata).", file=sys.stderr)

@@ -4,6 +4,8 @@ import re
 from urllib.error import HTTPError, URLError
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 
+from .usage import BudgetExceeded
+
 class ProviderError(Exception):
     """Sanitized provider error, safe to print."""
 
@@ -12,12 +14,13 @@ class NoRedirect(HTTPRedirectHandler):
         return None  # Never forward the API key to a different origin.
 
 class Gemini:
-    def __init__(self, key, model, opener=None, *, max_response=262144):
+    def __init__(self, key, model, opener=None, *, max_response=262144, usage=None):
         if not key or not re.fullmatch(r"[A-Za-z0-9_.-]+", key):
             raise ValueError("Set GEMINI_API_KEY in your local environment.")
         if not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9._-]{0,79}", model):
             raise ValueError("Use a Gemini model ID without a URL or models/ prefix.")
         self._key = key
+        self.usage = usage
         self.max_response = min(max_response,6_000_000)
         self.url = (
             "https://generativelanguage.googleapis.com/v1beta/models/"
@@ -28,6 +31,10 @@ class Gemini:
     def generate(self, body):
         request = Request(self.url, data=json.dumps(body).encode("utf-8"),
                           headers={"Content-Type": "application/json", "x-goog-api-key": self._key})
+        try:
+            day = self.usage.reserve() if self.usage else None
+        except BudgetExceeded as exc:
+            raise ProviderError(str(exc)) from None
         try:
             with self.opener.open(request, timeout=20) as response:
                 raw = response.read(self.max_response+1)
@@ -54,4 +61,6 @@ class Gemini:
             raise ProviderError("Gemini returned invalid JSON.") from None
         if not isinstance(result, dict):
             raise ProviderError("Gemini returned an invalid response.")
+        if self.usage:
+            self.usage.observe(day,result)
         return result

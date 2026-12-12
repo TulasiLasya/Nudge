@@ -1,0 +1,23 @@
+[Unit]
+Description=Nudge private Telegram bot (long polling)
+StartLimitIntervalSec=300
+StartLimitBurst=5
+
+[Service]
+Type=simple
+WorkingDirectory=%h/.local/share/nudge/app
+ExecStart=/usr/bin/python3 -m nudge.telegram
+Environment="NUDGE_DB=%h/.local/state/nudge/data.sqlite3"
+Environment="NUDGE_OAUTH_DIR=%h/.local/state/nudge/oauth"
+Environment="NUDGE_HEALTH_FILE=%h/.local/state/nudge/health.json"
+Environment="PYTHONUNBUFFERED=1"
+UMask=0077
+NoNewPrivileges=true
+LogRateLimitIntervalSec=30s
+LogRateLimitBurst=40
+Restart=on-failure
+RestartSec=15
+TimeoutStopSec=120
+
+[Install]
+WantedBy=default.target

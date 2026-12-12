@@ -49,6 +49,28 @@ test_normalizes_sorts_filters_and_deduplicates (test_opportunities.OpportunityTe
 test_oversized_payload_and_error_sanitization (test_opportunities.OpportunityTests.test_oversized_payload_and_error_sanitization) ... ok
 test_public_resolution_fails_closed_on_mixed_answers (test_opportunities.OpportunityTests.test_public_resolution_fails_closed_on_mixed_answers) ... ok
 test_rejects_untrusted_endpoint_shapes (test_opportunities.OpportunityTests.test_rejects_untrusted_endpoint_shapes) ... ok
+test_install_is_staged_and_preserves_existing_config_and_state (test_ops.Install.test_install_is_staged_and_preserves_existing_config_and_state) ... ok
+test_unit_static_verification (test_ops.Install.test_unit_static_verification) ... ok
+test_cli_health_exit_and_no_credentials (test_ops.Operations.test_cli_health_exit_and_no_credentials) ... ok
+test_heartbeat_requires_recent_loop_and_telegram (test_ops.Operations.test_heartbeat_requires_recent_loop_and_telegram) ... ok
+test_null_future_and_malformed_heartbeat_values (test_ops.Operations.test_null_future_and_malformed_heartbeat_values) ... ok
+test_open_or_unrelated_backup_directory_is_rejected (test_ops.Operations.test_open_or_unrelated_backup_directory_is_rejected) ... ok
+test_restore_invalid_sqlite_database_leaves_original (test_ops.Operations.test_restore_invalid_sqlite_database_leaves_original) ... ok
+test_restore_needs_explicit_confirmation_keeps_old_state (test_ops.Operations.test_restore_needs_explicit_confirmation_keeps_old_state) ... ok
+test_retention_preserves_unrelated_safety_and_symlink (test_ops.Operations.test_retention_preserves_unrelated_safety_and_symlink) ... ok
+test_wal_consistent_online_backup_does_not_include_uncommitted_data (test_ops.Operations.test_wal_consistent_online_backup_does_not_include_uncommitted_data) ... ok
+test_actual_sigterm_marks_stopped_in_a_fake_bot_process (test_production.ProductionTest.test_actual_sigterm_marks_stopped_in_a_fake_bot_process) ... ok
+test_additive_migration_retains_prior_preferences_and_tasks (test_production.ProductionTest.test_additive_migration_retains_prior_preferences_and_tasks) ... ok
+test_agenda_flags_overdue_tasks_and_combines_fetched_calendar (test_production.ProductionTest.test_agenda_flags_overdue_tasks_and_combines_fetched_calendar) ... ok
+test_budget_caps_http_and_survives_restart (test_production.ProductionTest.test_budget_caps_http_and_survives_restart) ... ok
+test_gemini_key_accepts_period_and_keeps_validation (test_production.ProductionTest.test_gemini_key_accepts_period_and_keeps_validation) ... ok
+test_heartbeat_is_private_and_distinguishes_stopped (test_production.ProductionTest.test_heartbeat_is_private_and_distinguishes_stopped) ... ok
+test_rate_limit_is_a_durable_dispatch_pause (test_production.ProductionTest.test_rate_limit_is_a_durable_dispatch_pause) ... ok
+test_reported_token_guard_blocks_next_call (test_production.ProductionTest.test_reported_token_guard_blocks_next_call) ... ok
+test_request_limit_is_atomic_and_zero_means_disabled (test_production.ProductionTest.test_request_limit_is_atomic_and_zero_means_disabled) ... ok
+test_restore_refuses_running_scheduler_even_with_confirmation (test_production.ProductionTest.test_restore_refuses_running_scheduler_even_with_confirmation) ... ok
+test_scheduler_lock_uses_canonical_path (test_production.ProductionTest.test_scheduler_lock_uses_canonical_path) ... ok
+test_stop_preserves_queue_for_restart (test_production.ProductionTest.test_stop_preserves_queue_for_restart) ... ok
 test_429_is_retried_and_uncertain_is_not (test_telegram.TelegramTest.test_429_is_retried_and_uncertain_is_not) ... uncertain Telegram delivery (status 0)
 ok
 test_authorized_callback (test_telegram.TelegramTest.test_authorized_callback) ... ok
@@ -76,6 +98,6 @@ test_watch_seeds_existing_then_pushes_one_new_notice_without_body (test_telegram
 test_wrong_mime_and_oversized_attachments (test_telegram_advanced.AdvancedTest.test_wrong_mime_and_oversized_attachments) ... ok
 
 ----------------------------------------------------------------------
-Ran 75 tests in 3.081s
+Ran 97 tests in 3.533s
 
 OK

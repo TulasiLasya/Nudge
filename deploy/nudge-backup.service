@@ -1,0 +1,11 @@
+[Unit]
+Description=Create and verify private Nudge SQLite backup
+
+[Service]
+Type=oneshot
+WorkingDirectory=%h/.local/share/nudge/app
+ExecStart=/usr/bin/python3 -m nudge.ops backup --keep 14
+Environment="NUDGE_DB=%h/.local/state/nudge/data.sqlite3"
+UMask=0077
+NoNewPrivileges=true
+TimeoutStartSec=120
