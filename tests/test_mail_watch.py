@@ -250,3 +250,22 @@ class MailWatcherTests(unittest.TestCase):
         self.assertEqual(len(self.messages()),1)
         self.assertIn("2/",self.messages()[0]["text"])
         self.assertEqual(len(self.mock.calls),original_calls)
+
+    def test_passed_cutoff_does_not_keep_stale_urgency_at_top(self):
+        self.bot.mail.settings("mode off")
+        self.bot.mail.scan("gmail")
+        self.mock.rows=[self.fixture("u1"),self.fixture("ordinary")]
+        self.now+=180
+        def classify(source,row,now,profile):
+            card=self.classification(source,row,now,profile)
+            if row["id"]=="u1":
+                card.update(title="Old assignment",score=90,deadline=now+300)
+            else:
+                card.update(title="Current interview",category="career",score=65,deadline=now+3600)
+            return card
+        with patch("nudge.mail_triage.classify",side_effect=classify):
+            self.bot.mail.scan("gmail")
+        self.now+=600
+        body=self.bot.mail.view()["text"]
+        self.assertLess(body.index("Current interview"),body.index("Old assignment"))
+        self.assertIn("Cutoff passed",body)

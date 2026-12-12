@@ -55,6 +55,9 @@ def _cutoff(store, value):
 def summary_line(store, ident, source, card, *, quote, index=1):
     """Mail subjects can appear only on a directly requested card."""
     icon, priority = PRIORITY.get(card.get("priority"),PRIORITY["normal"])
+    due=card.get("deadline")
+    if type(due) in {int,float} and isfinite(due) and 0 < due <= store.clock():
+        icon,priority="○","Cutoff passed"
     category = CATEGORIES.get(card.get("category"),"Uncategorized")
     lines = [f'{index}. {icon} {priority} · {category} email · {SOURCES.get(source,"Inbox")}']
     if quote:

@@ -109,9 +109,11 @@ class MailWatch:
                 'Use /email_settings mode smart|digest|off, focus CATEGORY, or digest 1–5.')
 
     @staticmethod
-    def score(card, feedback, prefs):
+    def score(card, feedback, prefs, now):
+        deadline=card.get("deadline")
+        stale=type(deadline) in {int,float} and deadline<=now
         return (card["score"]+(12 if feedback.get(card["sender_key"])=="high" else 0)
-                +(15 if card["category"] in prefs["focus"] else 0))
+                +(15 if card["category"] in prefs["focus"] else 0)-(55 if stale else 0))
 
     def status(self):
         lines=["Email watch status · local"]
@@ -221,7 +223,7 @@ class MailWatch:
                     if (card and card["priority"]=="urgent"
                             and feedback.get(card["sender_key"])!="mute" and now-received<=2*3600
                             and type(card["deadline"]) in {int,float} and now<card["deadline"]<=now+DAY):
-                        urgent_cards.append((-self.score(card,feedback,prefs),card["deadline"],ident,card))
+                        urgent_cards.append((-self.score(card,feedback,prefs,now),card["deadline"],ident,card))
             noted=set()
             for _,deadline,ident,card in sorted(urgent_cards,key=lambda item:item[:3]):
                 if count>=2:
@@ -264,7 +266,7 @@ class MailWatch:
             setting=feedback.get(card["sender_key"])
             if setting=="mute" or card["category"]=="promotion" or (unseen and card["priority"]=="low" and setting!="high"):
                 continue
-            score=self.score(card,feedback,prefs)
+            score=self.score(card,feedback,prefs,now)
             candidates.append((-score,-received,ident,source,card))
         candidates.sort(key=lambda item:item[:3])
         return [x[2:] for x in candidates[:limit]]
