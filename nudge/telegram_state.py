@@ -98,7 +98,12 @@ class State:
 
     def prune(self):
         cutoff = self.s.clock() - 10 * 86400
+        now=self.s.clock()
         with self.s.db() as db:
+            for key in ("conversation-pending-v1","conversation-last-action-v1"):
+                value=self.get(key,None,db)
+                if value and now>=value["expires"]:
+                    self.put(key,None,db)
             db.execute("DELETE FROM tg_inbox WHERE ns=? AND created<? AND status IN ('done','interrupted')",
                        (self.ns,cutoff))
             db.execute("DELETE FROM tg_outbox WHERE ns=? AND created<? "

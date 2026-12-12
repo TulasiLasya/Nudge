@@ -24,7 +24,7 @@ from .locking import single_worker
 from .usage import Usage
 from .store import Store
 from .telegram_api import BotAPI, BotError
-from . import telegram_cards
+from . import conversation, telegram_cards
 from .telegram_state import State
 
 LOG = logging.getLogger("nudge.telegram")
@@ -71,6 +71,7 @@ def in_quiet(minute, window):
 class Telegram:
     def __init__(self, store, agent, api, owner_id, namespace="telegram"):
         self.store, self.agent, self.api, self.owner_id = store,agent,api,owner_id
+        self.agent.allow_model_mutations=False
         self.state = State(store, f"{namespace}:{owner_id}")
         self.stop = Event()
         self.health = Heartbeat(None, store.clock)
@@ -100,10 +101,14 @@ class Telegram:
                 return None
             if data in ("tasks","reminders","memories","briefing"):
                 return {"text":"/"+data,"callback":ident}
+            if conversation.valid_callback(data):
+                return {"conversation_choice":data,"callback":ident}
             if telegram_cards.valid_callback(data):
                 return {"card_action":data,"callback":ident}
             return None
         body = {key:msg[key] for key in ("text","caption","voice","photo","document") if key in msg}
+        if body and any(k in msg for k in ("forward_origin","forward_date","is_automatic_forward")):
+            body["forwarded"]=True
         return body or None
 
     def texts(self, message, menu=False):
@@ -153,6 +158,10 @@ class Telegram:
         return replies
 
     def message(self, body):
+        if "conversation_choice" in body:
+            return conversation.choose(self,body["conversation_choice"])
+        if body.get("forwarded"):
+            return self.texts("I won’t act on forwarded text. Tell me what you want to do with it.")
         if "card_action" in body:
             return telegram_cards.dispatch(self,body["card_action"])
         if any(k in body for k in ("voice","photo","document")):
@@ -311,6 +320,8 @@ class Telegram:
             return telegram_cards.opportunities(self,cards,self.alerts.feed.errors)
         if verb in {"/edit_memory","/clear_history"}:
             value=verb.replace("_","-")+(" "+arg if arg else "")
+        if proposal:=conversation.handle(self,value):
+            return proposal
         # Keep the Phase 1 logical owner and existing data, not a fresh Telegram-only identity.
         reply = self.agent.handle(self.store.owner,value).replace(
             "; terminal only)", "; Telegram while the bot is running)")

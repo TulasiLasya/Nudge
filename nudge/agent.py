@@ -79,6 +79,7 @@ class Agent:
         self.auto_memory = auto_memory
         self.share_context = share_context
         self.reply_format = reply_format
+        self.allow_model_mutations = True
 
     def handle(self, sender, value):
         # A future channel adapter must establish sender identity before calling this.
@@ -260,6 +261,8 @@ class Agent:
             "You cannot send external messages, deploy, delete data, or access other accounts. "
             "Reminders appear in the running app. Answer in the user's language."
         )
+        if not self.allow_model_mutations:
+            system += " Do not claim to save or change anything. Ask the user to confirm in the app."
         if self.reply_format is not None:
             system += (" Write natural plain text, not Markdown headings or emphasis. "
                        "Keep code and literal syntax intact when requested.")
@@ -277,10 +280,12 @@ class Agent:
         successes = []
         mutations = False
         changes_errors = []
+        declarations = (TOOLS if self.allow_model_mutations else
+                        [tool for tool in TOOLS if tool["name"] not in MUTATIONS] if self.share_context else [])
         for _ in range(4):
             result = self.provider.generate({
                 "systemInstruction": {"parts": [{"text": system}]}, "contents": contents,
-                "tools": [{"functionDeclarations": TOOLS}],
+                **({"tools":[{"functionDeclarations":declarations}]} if declarations else {}),
                 "generationConfig": {"maxOutputTokens": 1024}
             })
             try:
@@ -312,9 +317,12 @@ class Agent:
                 elif actions >= 5:
                     response = {"error": "Local action limit reached."}
                 else:
-                    response = (self.call(name, args) if action_requested(name, current_message)
-                                else {"error": "I couldn't verify a request to make that change. "
-                                      "Use /help for the corresponding local command."})
+                    if name in MUTATIONS and not self.allow_model_mutations:
+                        response={"error":"Nothing was saved. Ask in Telegram and confirm the proposed action."}
+                    else:
+                        response = (self.call(name, args) if action_requested(name, current_message)
+                                    else {"error": "I couldn't verify a request to make that change. "
+                                          "Use /help for the corresponding local command."})
                     seen[canonical] = response
                     actions += 1
                     if name in MUTATIONS and "error" in response:
