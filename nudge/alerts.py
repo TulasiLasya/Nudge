@@ -5,6 +5,7 @@ from hashlib import sha256
 from .connectors import ConnectorError, render
 from .briefing import MODE, scan_smart
 from .discovery import explicit_deadline, key as title_key
+from .profile import Profile, ranked
 
 SOURCES={"gmail","outlook","github","calendar","drive"}
 WATCHABLE=SOURCES-{"drive"}
@@ -22,11 +23,15 @@ class Alerts:
         self.deadline_hints=deadline_hints
 
     def opportunity_cards(self, *, require_deadline=False):
+        return [(row["id"], text) for row, text in
+                self.opportunity_candidates(require_deadline=require_deadline)]
+
+    def opportunity_candidates(self, *, require_deadline=False):
         now=datetime.fromtimestamp(self.bot.store.clock(),timezone.utc)
         topics=self.bot.state.get("opportunity-topics")
         items=self.feed.fetch(now=now) if topics is None else self.feed.fetch(now=now,topics=topics)
         cards=[]
-        for r in items:
+        for r, reasons in ranked(items, Profile(self.bot.state), self.bot.store.tz):
             due=r["deadline"]
             if require_deadline and not due:
                 continue
@@ -42,7 +47,10 @@ class Alerts:
             else:
                 text=(f'{r["title"]} [{r["category"]}]\nDeadline: {due}\n'
                       f'Apply: {r["url"]}\nEvidence: {r["evidence_url"]}')
-            cards.append((r["id"],text))
+            if reasons:
+                text+="\nWhy shown: "+"; ".join(reasons)+"."
+            text+=f'\nID: {r["id"]}'
+            cards.append((r,text))
         return cards
 
     def email_deadline_hint(self, row, now, tasks):

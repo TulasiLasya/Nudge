@@ -156,7 +156,8 @@ class Telegram:
             return self.texts("Nudge is connected to this private chat. Try /task Read DAA or /help.", True)
         if verb == "/help":
             return self.texts("Telegram: /briefing, /agenda, /briefing_time HH:MM|off, /quiet HH:MM HH:MM|off,\n"
-                              "/memory_status, /source NAME, /opportunities, /opportunity_topics, /opportunity_alerts, /draft SUBJECT | POINTS, "
+                              "/memory_status, /source NAME, /opportunities, /opportunity_topics, /opportunity_alerts, "
+                              "/profile, /opportunity_save ID, /opportunity_dismiss ID, /opportunity_feedback, /draft SUBJECT | POINTS, "
                               "/say TEXT and /status. Local Nudge commands also work.\n\n"
                               + self.agent.command("/help"))
         if verb == "/memory_status" or RECALL.match(value):
@@ -238,6 +239,11 @@ class Telegram:
             mode=self.state.get(MODE,"classic")
             extra="" if self.watch_opportunities else " The background opportunity watcher is disabled in configuration."
             return self.texts(f"Opportunity alerts: {mode}."+extra)
+        if verb.startswith("/opportunity_") or verb == "/profile":
+            from .profile import dispatch
+            result = dispatch(self.state, verb, arg)
+            if result is not None:
+                return self.texts(result)
         if verb=="/opportunity_topics":
             from .discovery import phrases
             if len(arg)>900:
