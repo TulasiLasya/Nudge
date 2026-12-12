@@ -163,6 +163,10 @@ class Telegram:
                     rows=self.connectors.fetch("calendar")
                     if rows:
                         agenda+="\n\nPrimary calendar (next 48h):\n"+render(rows[:6],max_chars=1500)
+                        from .agenda import conflicts
+                        collisions=conflicts(self.store, rows)
+                        if collisions:
+                            agenda+="\n\nLocal deadlines or reminders during busy calendar events:\n"+"\n".join(collisions)
                     else:
                         agenda+="\n\nNo matching events on the primary calendar."
                 except ConnectorError:

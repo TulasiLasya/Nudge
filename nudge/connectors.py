@@ -240,15 +240,22 @@ class Connectors:
             overlaps = []
             if start_a and end_a and start_a.tzinfo and end_a.tzinfo and event.get("transparency") != "transparent":
                 for j, other in enumerate(entries):
-                    if i == j or other.get("transparency") == "transparent":
+                    if i == j or other.get("transparency") == "transparent" or other.get("status") == "cancelled":
                         continue
                     start_b, end_b = date(other.get("start", {}).get("dateTime")), date(other.get("end", {}).get("dateTime"))
                     if start_b and end_b and start_b.tzinfo and end_b.tzinfo and start_a < end_b and start_b < end_a:
                         overlaps.append(clean(other.get("summary"), 65))
             detail = "Possible conflict: " + ", ".join(overlaps[:3]) if overlaps else "Upcoming calendar event"
-            result.append(item("calendar:" + str(event.get("id", "")) + ":" + (begins.get("dateTime") or begins.get("date") or ""),
-                               event.get("summary"), detail, event.get("htmlLink"),
-                               begins.get("dateTime") or begins.get("date"), highlight=bool(overlaps)))
+            record = item("calendar:" + str(event.get("id", "")) + ":" + (begins.get("dateTime") or begins.get("date") or ""),
+                          event.get("summary"), detail, event.get("htmlLink"),
+                          begins.get("dateTime") or begins.get("date"), highlight=bool(overlaps))
+            if (start_a and end_a and start_a.utcoffset() is not None and end_a.utcoffset() is not None
+                    and start_a < end_a and event.get("transparency") != "transparent"
+                    and event.get("status") != "cancelled"):
+                record["busy_start"] = start_a.isoformat()
+                record["busy_end"] = end_a.isoformat()
+            if event.get("status") != "cancelled":
+                result.append(record)
         return result
 
     def _drive(self):
