@@ -1,5 +1,6 @@
 """Bounded plain-text cards and strict, local-only Telegram button actions."""
 import re
+from datetime import datetime
 
 from . import shortlist
 from .profile import IDENT, Profile
@@ -31,37 +32,69 @@ def reply(bot, text, keyboard=()):
     return [("sendMessage", payload(bot,text,keyboard), None)]
 
 
+def _time(store, epoch):
+    return datetime.fromtimestamp(epoch,store.tz).strftime("%a, %d %b %Y at %H:%M %Z")
+
+
 def _local_lines(store, kind, row):
-    title = f'#{row["id"]} {row["title"]}'
-    if kind == "task":
+    title = f'• {row["title"]}'
+    if kind=="task":
+        status = {"open":"Open","done":"Done","archived":"Archived"}.get(row["status"],"Unknown")
         due = row["due"]
-        due_label = "Due: "+store.display(due) if due is not None else "No due date."
+        due_label = "Due: "+_time(store,due) if due is not None else "No due date"
         if due is not None and due < store.clock() and row["status"]=="open":
             due_label += " (overdue)"
-        return [title, "Status: "+row["status"], due_label]
+        return [title,f'#{row["id"]} · {status}',due_label]
+    status = {"active":"Active","fired":"Triggered","cancelled":"Cancelled"}.get(row["state"],"Unknown")
     when = "Next due: " if row["state"]=="active" else "Last scheduled: "
-    return [title, f'Status: {row["state"]} · {row["repeat"]}',
-            when+store.display(row["next_due"])]
+    return [title,f'#{row["id"]} · {status} · {row["repeat"]}',when+_time(store,row["next_due"])]
+
+
+def _reminder_rows(store):
+    # Keep live reminders ahead of history even if a terminal row’s original
+    # due time sorts earlier. Within history, surface later scheduled times.
+    with store.db() as db:
+        return db.execute("""SELECT id,title,next_due,repeat,state FROM reminders WHERE owner=?
+                          ORDER BY state='active' DESC,
+                          CASE WHEN state='active' THEN next_due END,
+                          CASE WHEN state<>'active' THEN next_due END DESC,
+                          id LIMIT ?""",(store.owner,MAX_ROWS)).fetchall()
+
+
+def _group(kind,row):
+    if kind=="task":
+        return "To do" if row["status"]=="open" else "Done or archived"
+    return "Active reminders" if row["state"]=="active" else "Past or cancelled"
 
 
 def local_list(bot, kind, raw_page=""):
     cmd = f"/{kind}s"
-    if raw_page and not re.fullmatch(r"[1-5]", raw_page):
+    if raw_page and not re.fullmatch(r"[1-5]",raw_page):
         return reply(bot,f"Use {cmd} or {cmd} PAGE (1 to 5).")
     page = int(raw_page or "1")
     store = bot.store
-    rows = (store.actions("task", limit=MAX_ROWS) if kind=="task" else store.reminders(limit=MAX_ROWS))
+    rows = store.actions("task",limit=MAX_ROWS) if kind=="task" else _reminder_rows(store)
+    icon = "📋" if kind=="task" else "🔔"
     if not rows:
         help_text = "/task TITLE" if kind=="task" else "/in MINUTES TITLE"
-        return reply(bot,f"No {kind}s saved. Add one with {help_text}.")
+        return reply(bot,f"{icon} No {kind}s saved yet.\nAdd one with {help_text}.")
     pages = (len(rows)+PAGE_SIZE-1)//PAGE_SIZE
     if page > pages:
         return reply(bot,f"That page is no longer available. Use {cmd} to open the current list.")
     tag = kind[0]
     records = rows[(page-1)*PAGE_SIZE:page*PAGE_SIZE]
-    lines = [f"{kind.title()}s · page {page}/{pages}"]
+    lines = [f"{icon} {kind.title()}s · page {page}/{pages}"]
+    if kind=="reminder" and all(r["state"]!="active" for r in rows):
+        lines += ["","No active reminders."]
+    if kind=="task" and all(r["status"]!="open" for r in rows):
+        lines += ["","No open tasks."]
     buttons = []
+    previous = None
     for row in records:
+        section = _group(kind,row)
+        if previous != section:
+            lines += ["",section]
+            previous = section
         lines += [""]+_local_lines(store,kind,row)
         buttons.append([button(f'View #{row["id"]}',f'v1:{tag}:v:{row["id"]}')])
     nav = []
@@ -102,16 +135,36 @@ def local_detail(bot, kind, action, ident):
                   "Create the replacement with /in MINUTES TITLE, or "
                   "/remind YYYY-MM-DDTHH:MM once|daily|weekly TITLE. Nothing has changed yet.")
         return reply(bot,text,[back])
-    lines = [f"{kind.title()} details"]+_local_lines(bot.store,kind,row)
+    icon = "📋" if kind=="task" else "🔔"
+    lines = [f"{icon} {kind.title()} details",""]+_local_lines(bot.store,kind,row)
     if kind=="reminder" and row["last_notified"] is not None:
-        lines.append("Last triggered: "+bot.store.display(row["last_notified"]))
+        lines.append("Last triggered: "+_time(bot.store,row["last_notified"]))
     edit = button("Edit help",f"v1:{kind[0]}:e:{ident}")
     return reply(bot,"\n".join(lines),[[edit,*back]])
 
 
+def saved(bot, kind, ident, title, due=None, *, repeat="once"):
+    """Confirm an already-persisted record; this function performs no write."""
+    if kind not in {"task","reminder"} or not re.fullmatch(RECORD_ID,str(ident)):
+        raise ValueError("Cannot show a confirmation without a valid saved record.")
+    lines = [f"✅ {kind.title()} #{ident} saved","",title]
+    if kind=="reminder":
+        if due is not None:
+            lines.append("Scheduled: "+_time(bot.store,due))
+        else:
+            lines.append("Open the reminder for its scheduled time.")
+        lines.append(f"Repeat: {repeat}")
+    elif due is not None:
+        lines.append("Due: "+_time(bot.store,due))
+    else:
+        lines.append("No due date set.")
+    return reply(bot,"\n".join(lines),[[button(f"View {kind}",f"v1:{kind[0]}:v:{ident}"),
+                                       button(f"{kind.title()}s",f"v1:p:{kind[0]}:1")]])
+
+
 def reminder_notice(bot, row):
-    text=(f'Reminder #{row["id"]}: {row["title"]}\n'
-          f'Scheduled: {bot.store.display(row["next_due"])}\nRepeat: {row["repeat"]}')
+    text=(f'🔔 Reminder #{row["id"]}: {row["title"]}\n\n'
+          f'Scheduled: {_time(bot.store,row["next_due"])}\nRepeat: {row["repeat"]}')
     return payload(bot,text,[[button("View reminder",f'v1:r:v:{row["id"]}')]])
 
 
