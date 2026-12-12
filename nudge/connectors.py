@@ -193,9 +193,10 @@ def receipt(source, ident, title, epoch, sender_name, sender_email, headers, url
                 sender_email=sender_email, list_id=list_id, has_list_unsubscribe=unsubscribe, is_bulk=bulk,
                 is_promotion=promotion, is_important=important)
 
-def gmail_metadata_query():
+def gmail_metadata_query(*, include_thread=False):
+    fields = "id,internalDate,labelIds,payload(headers(name,value))"
     return {"format":"metadata", "metadataHeaders":MAIL_METADATA_HEADERS,
-            "fields":"id,internalDate,labelIds,payload(headers(name,value))"}
+            "fields":fields+(",threadId" if include_thread else "")}
 
 def gmail_receipt(data, ident, *, folder="inbox"):
     if not isinstance(data, dict) or data.get("id") != ident:
@@ -209,8 +210,11 @@ def gmail_receipt(data, ident, *, folder="inbox"):
     labels = {x for x in label_values if isinstance(x, str)} if isinstance(label_values, list) else set()
     meta = mail_headers(rows(data.get("payload"), "headers"))
     sender_name, sender_email = mail_sender(meta.get("from", ""))
+    thread = data.get("threadId")
+    # The Gmail UI opens the thread; keep the immutable message ID for dedupe.
+    destination = thread if folder == "all" and permitted_id(thread) else ident
     return receipt("gmail", ident, meta.get("subject"), epoch, sender_name, sender_email, meta,
-                   f"https://mail.google.com/mail/u/0/#{folder}/{ident}",
+                   f"https://mail.google.com/mail/u/0/#{folder}/{destination}",
                    important="IMPORTANT" in labels, promotion="CATEGORY_PROMOTIONS" in labels)
 
 def draft_reply(subject, body):
@@ -307,7 +311,7 @@ class Connectors:
                 truncated = True
                 break
             try:
-                info = self.get("gmail", f"{GMAIL_BASE}/{ident}", gmail_metadata_query(),
+                info = self.get("gmail", f"{GMAIL_BASE}/{ident}", gmail_metadata_query(include_thread=True),
                                 token=token, timeout=min(8, remaining))
                 row = gmail_receipt(info, ident, folder="all")
             except (ConnectorNotFound, MailWindowIncomplete):
@@ -318,7 +322,9 @@ class Connectors:
             if isinstance(labels, list) and ("SPAM" in labels or "TRASH" in labels):
                 truncated = True
                 continue
-            row["is_unread"] = isinstance(labels, list) and "UNREAD" in labels
+            # If the projection is missing or malformed, an unread-only preview
+            # cannot establish whether the candidate still meets the query.
+            row["is_unread"] = "UNREAD" in labels if isinstance(labels,list) else None
             output.append(row)
         output.sort(key=lambda row: (-row["received_epoch"], row["id"]))
         return output, truncated

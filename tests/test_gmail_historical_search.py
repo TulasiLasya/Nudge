@@ -116,6 +116,22 @@ class GmailHistoryTests(unittest.TestCase):
         self.assertEqual([x["id"] for x in items],["gmail:first"])
         self.assertTrue(truncated)
 
+    def test_thread_id_link_is_validated_and_unknown_unread_is_not_assumed(self):
+        normal=metadata("a",1797065200000,["UNREAD"])
+        normal["threadId"]="original_thread"
+        missing=metadata("b",1797065200000)
+        missing.pop("labelIds")
+        missing["threadId"]="https://attacker.example/"
+        client=self.searcher({"messages":[{"id":"a"},{"id":"b"}]},normal,missing)
+        (a,b),truncated=client.search_gmail("subject:mail")
+        self.assertFalse(truncated)
+        self.assertEqual(a["id"],"gmail:a")
+        self.assertEqual(a["url"],"https://mail.google.com/mail/u/0/#all/original_thread")
+        self.assertIs(a["is_unread"],True)
+        self.assertIsNone(b["is_unread"])
+        self.assertEqual(b["url"],"https://mail.google.com/mail/u/0/#all/b")
+        self.assertIn("threadId",self.query(1)["fields"][0])
+
     def test_provider_failure_is_not_misreported_as_no_matches(self):
         def unauthorized(_):
             raise OAuthError("reconnect locally")

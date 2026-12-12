@@ -28,7 +28,7 @@ class GmailHistoryTests(unittest.TestCase):
 
     def email(self, index, title="Assignment due tomorrow", **fields):
         return {"id":f"gmail:{index}","title":title,"received_epoch":self.now-3600-index,
-                "sender_email":"prof@example.org","sender_name":"Professor Smith",
+                "sender_email":"prof@example.org","sender_name":"Professor Smith","is_unread":True,
                 "url":f"https://mail.google.com/mail/u/0/#all/mail{index}",**fields}
 
     def send(self,text):
@@ -87,10 +87,11 @@ class GmailHistoryTests(unittest.TestCase):
             self.email(1,title="Assignment",),
             {**self.email(2,title="Old class"),"received_epoch":self.now-40*86400},
             {**self.email(3,title="Sender mis-match"),"sender_email":"other@else.example"},
-            self.email(4,title="Already read",is_unread=False)],False)
+            self.email(4,title="Already read",is_unread=False),
+            self.email(5,title="Read status couldn't be confirmed",is_unread=None)],False)
         reply=self.send("Find unread emails from prof@example.org")
         self.assertIn("Assignment",reply["text"])
-        for hidden in ("937562","mail0","mail2","mail3","mail4","Already read"):
+        for hidden in ("937562","mail0","mail2","mail3","mail4","mail5","Already read","couldn't be confirmed"):
             self.assertNotIn(hidden,str(reply))
 
     def test_refinement_is_explicit_and_cache_expires(self):
@@ -109,6 +110,55 @@ class GmailHistoryTests(unittest.TestCase):
                        "Find emails between 2026-12-12 and 2026-11-01", "Find emails about label:trash"):
             self.send(phrase)
         self.transport.search_gmail.assert_not_called()
+
+    def test_date_only_refinement_keeps_sender_unread_and_topic(self):
+        self.transport.search_gmail.return_value=([self.email(0)],False)
+        self.send("Find unread academic emails from prof@example.org")
+        latest=self.now-8*86400
+        self.transport.search_gmail.return_value=([self.email(1,received_epoch=latest)],False)
+        response=self.send("from last week")
+        self.assertIn("2026-11-30 to 2026-12-06",response["text"])
+        final=self.transport.search_gmail.call_args.args[0]
+        self.assertIn('is:unread',final)
+        self.assertIn('from:"prof@example.org"',final)
+        self.assertIn('subject:"assignment"',final)
+        self.assertEqual(self.transport.search_gmail.call_count,2)
+        self.send("/tasks")
+        self.send("this week")
+        self.assertEqual(self.transport.search_gmail.call_count,2)
+
+    def test_new_invalid_or_failed_search_clears_active_refinement(self):
+        self.transport.search_gmail.return_value=([self.email(0)],False)
+        self.send("Find Gmail about workshop")
+        self.send("Find emails last Friday")
+        self.send("today")
+        self.assertEqual(self.transport.search_gmail.call_count,1)
+        self.send("Find Gmail about workshop")
+        self.transport.search_gmail.side_effect=ConnectorRateLimit("fixture")
+        self.send("Find Gmail about exams")
+        self.send("last week")
+        self.assertEqual(self.transport.search_gmail.call_count,2)
+
+    def test_mixed_invalid_or_unsupported_dates_never_call_gmail(self):
+        errors=("Find emails on Friday","Find emails 12/07/2026","Find emails last week yesterday",
+                "Find emails from last week since 2026-12-04","Find emails before December 7",
+                "Find emails from last Friday","Find only read emails")
+        for phrase in errors:
+            with self.subTest(phrase=phrase):
+                self.send(phrase)
+        self.transport.search_gmail.assert_not_called()
+
+    def test_quoted_keywords_do_not_change_date_or_unread_scope(self):
+        today=date(2026,12,12)
+        text='Find emails about "unread last week"'
+        criteria=parse(text,today)
+        self.assertEqual(criteria.start,today-timedelta(days=29))
+        self.assertFalse(criteria.unread)
+        self.assertEqual(criteria.keywords,("unread","last","week"))
+        this_month=parse("Find emails this month",today)
+        self.assertEqual((this_month.start,this_month.end),(date(2026,12,1),date(2026,12,13)))
+        this_week=parse("Find emails this week",today)
+        self.assertEqual((this_week.start,this_week.end),(date(2026,12,7),date(2026,12,13)))
 
     def test_throttle_does_not_use_watcher_or_stay_cached_as_empty(self):
         self.transport.search_gmail.side_effect=ConnectorRateLimit("fixture")

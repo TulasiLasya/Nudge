@@ -13,10 +13,20 @@ from .store import is_sensitive
 DATE = r"20[0-9]{2}-[0-9]{2}-[0-9]{2}"
 RANGE = re.compile(rf"\b(?:between|from) ({DATE}) (?:and|to|through|until) ({DATE})\b",re.I)
 SINGLE_DATE = re.compile(rf"\b(since|after|before|on) ({DATE})\b",re.I)
-RELATIVE = re.compile(r"\b(?:(?:from|in|over|during|for) )?(today|yesterday|last (?:week|month)|(?:the )?(?:last|past) (?:[1-9][0-9]{0,2}) days)\b",re.I)
+RELATIVE = re.compile(r"\b(?:(?:from|in|over|during|for) )?(today|yesterday|(?:last|this) (?:week|month)|(?:the )?(?:last|past) (?:[1-9][0-9]{0,2}) days)\b",re.I)
 SENDER = re.compile(r"\b(?:from|sent by)\s+(\"[^\"\n]+\"|[^,;]+?)(?=\s+(?:about|containing|with|during|between|since|after|before|unread)\b|[,.!?;]*$)",re.I)
 ADDRESS = re.compile(r"[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}\Z")
 NATURAL = re.compile(r"^(?:please )?(?:(?:find|search(?: for)?|show|list|summari[sz]e|look up)\b).*\b(?:emails?|gmail|mail|inbox)\b",re.I)
+QUOTED = re.compile(r'"[^"\r\n]*"')
+WEEKDAY = r"(?:mon(?:day)?|tue(?:sday)?|wed(?:nesday)?|thu(?:rsday)?|fri(?:day)?|sat(?:urday)?|sun(?:day)?)"
+MONTH = r"(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)"
+UNSUPPORTED_WHEN = re.compile(
+    rf"\b(?:tomorrow|(?:last|this|next) year|next (?:week|month)|"
+    rf"(?:on|since|after|before|last|this|next) {WEEKDAY}|"
+    rf"(?:on|since|after|before) (?:{MONTH}(?:\.?\s+\d{{1,2}})?|\d{{1,2}}\s+{MONTH})|"
+    rf"(?:on|since|after|before) (?:19|20)\d{{2}}(?![\w-]))\b|"
+    r"(?<![\w/])(?:\d{1,4}/\d{1,2}(?:/\d{2,4})?|\d{1,4}\.\d{1,2}\.\d{2,4})(?![\w/])", re.I,
+)
 CALLBACK = re.compile(r"v1:h:([a-f0-9]{16}):([1-3])\Z")
 CATEGORIES = {
     "academic": (r"academics?|courses?|faculty|classes", ("assignment","exam","professor","course")),
@@ -71,31 +81,48 @@ def valid_callback(value):
     return isinstance(value,str) and CALLBACK.fullmatch(value) is not None
 
 
+def _outside_quotes(text):
+    """Mask quoted words without shifting their offsets or treating them as limits."""
+    return QUOTED.sub(lambda hit: " " * len(hit[0]), text)
+
+
 def _dates(text,today):
     floor,ceiling=today-timedelta(days=29),today+timedelta(days=1)
-    if hit:=RANGE.search(text):
+    outside=_outside_quotes(text)
+    ranges=list(RANGE.finditer(outside))
+    relatives=list(RELATIVE.finditer(outside))
+    # A range contains two endpoints, not separate single-date clauses. Only
+    # recognize independent single clauses outside that already parsed span.
+    singles=list(SINGLE_DATE.finditer(RANGE.sub(lambda hit: " "*len(hit[0]),outside)))
+    if (len(ranges)>1 or len(relatives)>1
+            or sum(bool(matches) for matches in (ranges,relatives,singles))>1):
+        raise ValueError("Use one clear date range.")
+    used=[]
+    if ranges:
+        hit=ranges[0]
         floor=date.fromisoformat(hit[1])
         ceiling=date.fromisoformat(hit[2])+timedelta(days=1)
-        text=text[:hit.start()]+" "+text[hit.end():]
-    elif hit:=RELATIVE.search(text):
+        used.append(hit.span())
+    elif relatives:
+        hit=relatives[0]
         label=hit[1].casefold()
         if label=="today":
             floor=today
         elif label=="yesterday":
             floor,ceiling=today-timedelta(days=1),today
-        elif label=="last week":
-            ceiling=today-timedelta(days=today.weekday())
-            floor=ceiling-timedelta(days=7)
-        elif label=="last month":
-            ceiling=today.replace(day=1)
-            floor=(ceiling-timedelta(days=1)).replace(day=1)
+        elif label in {"last week","this week"}:
+            monday=today-timedelta(days=today.weekday())
+            floor,ceiling=(monday-timedelta(days=7),monday) if label=="last week" else (monday,ceiling)
+        elif label in {"last month","this month"}:
+            first=today.replace(day=1)
+            floor,ceiling=((first-timedelta(days=1)).replace(day=1),first) if label=="last month" else (first,ceiling)
         else:
             amount=int(re.search(r"[0-9]+",label)[0])
             floor=today-timedelta(days=amount-1)
-        text=text[:hit.start()]+" "+text[hit.end():]
+        used.append(hit.span())
     else:
         seen=set()
-        for hit in SINGLE_DATE.finditer(text):
+        for hit in singles:
             op,raw=hit[1].casefold(),hit[2]
             if (op in seen or seen and (op=="on" or "on" in seen) or
                     op in {"since","after"} and seen.intersection({"since","after"})):
@@ -110,13 +137,22 @@ def _dates(text,today):
                 ceiling=value
                 if not seen.intersection({"since","after"}):
                     floor=ceiling-timedelta(days=30)
-        text=SINGLE_DATE.sub(" ",text)
+            used.append(hit.span())
+    for start, stop in reversed(used):
+        text=text[:start]+" "*(stop-start)+text[stop:]
+    remainder=_outside_quotes(text)
     # Unsupported dates should not silently widen the Gmail request.
-    if re.search(DATE,text) or re.search(r"\b(?:tomorrow|last year|this month|this week)\b",text,re.I):
+    if (re.search(DATE,remainder) or UNSUPPORTED_WHEN.search(remainder)
+            or re.search(r"\b(?:since|after|before|between)\s*(?=$|[,.?!])",remainder,re.I)):
         raise ValueError("Use a clear date range such as between 2026-12-01 and 2026-12-10.")
     if not 1 <= (ceiling-floor).days <= 366 or floor > today:
         raise ValueError("Use an ordered date range of at most 366 days that starts no later than today.")
     return text,floor,ceiling
+
+
+def _date_refinement(value):
+    # Deliberately no fuzzy matching or reinterpretation of other chat follow-ups.
+    return bool(RANGE.fullmatch(value) or SINGLE_DATE.fullmatch(value) or RELATIVE.fullmatch(value))
 
 
 def parse(text,today):
@@ -129,8 +165,10 @@ def parse(text,today):
         if isinstance(exc,ValueError) and str(exc).startswith("Use"):
             raise
         raise ValueError("Use valid calendar dates in YYYY-MM-DD format.") from None
-    unread=bool(re.search(r"\bunread\b",raw,re.I))
-    if re.search(r"\b(?:not unread|read only|include spam|include trash)\b",raw,re.I):
+    outside=_outside_quotes(raw)
+    unread=bool(re.search(r"\bunread\b",outside,re.I))
+    if re.search(r"\b(?:not unread|read only|only read|(?:already )?read (?:emails?|messages?|mail)|"
+                 r"include spam|include trash)\b",outside,re.I):
         raise ValueError("Use unread to limit results, or omit it to search read and unread messages.")
     sender=""
     if hit:=SENDER.search(raw):
@@ -169,7 +207,7 @@ def _matches(row,criteria,start,end):
     stamp=row.get("received_epoch")
     if type(stamp) not in (int,float) or not start<=stamp<end:
         return False
-    if criteria.unread and row.get("is_unread") is False:
+    if criteria.unread and row.get("is_unread") is not True:
         return False
     if criteria.sender:
         address=(row.get("sender_email") or "").casefold()
@@ -199,7 +237,10 @@ class History:
 
     def followup(self,text):
         normalized=" ".join(text.strip().casefold().rstrip(".?!").split())
-        if normalized not in {"only unread","just unread","include read emails","more results","show more emails"} or not self.last:
+        review_dates=_date_refinement(normalized)
+        if (not self.last or
+            normalized not in {"only unread","just unread","include read emails","more results","show more emails"}
+            and not review_dates):
             return None
         self._clean_cache()
         if self.last not in self.cache:
@@ -208,10 +249,20 @@ class History:
         prior=self.cache[self.last]
         if normalized in {"more results","show more emails"}:
             return self.render(prior,self.last_page+1)
+        if review_dates:
+            today=datetime.fromtimestamp(self.bot.store.clock(),self.bot.store.tz).date()
+            try:
+                _,start,end=_dates(normalized,today)
+            except (OverflowError,ValueError) as exc:
+                if isinstance(exc,ValueError) and str(exc).startswith("Use"):
+                    return self.bot.texts(str(exc))
+                return self.bot.texts("Use valid calendar dates in YYYY-MM-DD format.")
+            return self._run(replace(prior["criteria"],start=start,end=end))
         wanted=normalized!="include read emails"
         return self._run(replace(prior["criteria"],unread=wanted))
 
     def search(self,text):
+        self.pause()  # An invalid new search must not leave an older query active.
         now=datetime.fromtimestamp(self.bot.store.clock(),self.bot.store.tz)
         if not text:
             return self.bot.texts(HELP)
@@ -219,6 +270,7 @@ class History:
         return self._run(criteria)
 
     def _run(self,criteria):
+        self.pause()
         self._clean_cache()
         query=criteria.query(self.bot.store.tz)
         if query in self.cache:
@@ -262,7 +314,9 @@ class History:
         return self.render(entry,1)
 
     def page(self,action):
-        hit=CALLBACK.fullmatch(action)
+        hit=CALLBACK.fullmatch(action) if isinstance(action,str) else None
+        if hit is None:
+            return self.bot.texts("That search page is unavailable. Run the search again.")
         self._clean_cache()
         for key,value in self.cache.items():
             if value["id"]==hit[1]:

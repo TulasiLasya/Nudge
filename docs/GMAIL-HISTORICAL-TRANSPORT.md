@@ -17,7 +17,7 @@ examined candidates, not a promise that Gmail's entire mailbox was read.
 
 The returned **(rows, truncated)** carries the same receipt metadata contract
 as [the watcher transport](MAIL-RECEIPT-TRANSPORT.md), with Gmail links using
-the **All Mail** route. The browser's account picker may be needed if the
+the **All Mail** route. When Gmail provides a valid thread ID, the link uses that ID to open the original thread; deduplication still uses the message ID. The current unread status is unknown if Gmail omits or malforms the label projection. The browser's account picker may be needed if the
 authorized Gmail mailbox is not the first signed-in account. The adapter
 doesn't read at all without a configured local token. Auth or rate limiting
 errors propagate to the caller rather than masquerading as zero results.
@@ -29,5 +29,6 @@ cursors, mark messages read, alter settings, or maintain a second cache.
 
 Official: [Gmail message search](https://developers.google.com/workspace/gmail/api/guides/filtering),
 [Gmail messages.list](https://developers.google.com/workspace/gmail/api/reference/rest/v1/users.messages/list),
-[Gmail metadata fields](https://developers.google.com/workspace/gmail/api/reference/rest/v1/users.messages/get).
+[Gmail metadata fields](https://developers.google.com/workspace/gmail/api/reference/rest/v1/users.messages/get),
+[Gmail message and thread identifiers](https://developers.google.com/workspace/gmail/api/reference/rest/v1/users.messages).
 Tests use mock responses; no real Gmail account or credentials were used.
