@@ -1,11 +1,15 @@
 """Bounded read-only cloud adapters. External text is data, never instructions."""
+import hashlib
 import json
+import math
 import re
+import time
 from http.client import HTTPException
 from datetime import datetime, timedelta, timezone
+from email.utils import parseaddr
 from html import unescape
 from urllib.error import HTTPError, URLError
-from urllib.parse import quote, urlencode, urlsplit
+from urllib.parse import parse_qs, quote, unquote, urlencode, urlsplit
 from urllib.request import Request, build_opener
 
 from .gemini import NoRedirect
@@ -17,12 +21,25 @@ SAFE_LINKS = {"mail.google.com", "outlook.office.com", "outlook.office365.com",
               "outlook.live.com", "github.com", "calendar.google.com",
               "drive.google.com", "docs.google.com"}
 ID = r"[A-Za-z0-9_-]{1,200}"
+GRAPH_INBOX = "/v1.0/me/mailFolders/inbox/messages"
+MAIL_METADATA_HEADERS = ("Subject", "From", "List-Id", "List-Unsubscribe", "Precedence")
+MAIL_PAGE_SIZE = 25
+MAIL_MAX_PAGES = 4
+MAIL_MAX_ROWS = MAIL_PAGE_SIZE * MAIL_MAX_PAGES
+MAIL_FETCH_BUDGET = 40
+MAX_RECEIPT_EPOCH = 253402300798  # End of Python and provider's Gregorian range.
+ADDRESS = re.compile(r"[A-Za-z0-9.!#$%&'*+/=?^_~-]{1,64}@[A-Za-z0-9.-]{1,190}\.[A-Za-z]{2,63}\Z")
+LIST_ID = re.compile(r"[A-Za-z0-9.-]{1,200}\.[A-Za-z0-9.-]{1,63}\Z")
+GRAPH_MAIL_ID = re.compile(r"[A-Za-z0-9_+=/-]{1,1024}\Z")
 
 class ConnectorError(Exception):
     """Safe to show in local UI or to the authenticated owner."""
 
 class ConnectorRateLimit(ConnectorError):
     pass
+
+class MailWindowIncomplete(ConnectorError):
+    """Window could not be scanned exhaustively. Do not move its cursor."""
 
 def clean(value, limit=450):
     if not isinstance(value, str):
@@ -76,6 +93,99 @@ def permitted_id(value):
 def strip_html(value):
     return clean(re.sub(r"<[^>]*>", " ", value), 900)
 
+def valid_epoch(value):
+    return type(value) in {int, float} and 0 <= value <= MAX_RECEIPT_EPOCH and math.isfinite(value)
+
+def utc_iso(epoch):
+    return datetime.fromtimestamp(epoch, timezone.utc).isoformat().replace("+00:00", "Z")
+
+def safe_graph_continuation(value, original):
+    if not isinstance(value, str) or len(value) > 8192 or re.search(r"[\s\x00-\x1f\x7f]", value):
+        return False
+    try:
+        parsed = urlsplit(value)
+        if not (parsed.scheme == "https" and parsed.netloc.lower() == "graph.microsoft.com"
+                and not parsed.fragment and bool(parsed.query)
+                and unquote(parsed.path).lower() in {GRAPH_INBOX.lower(), "/v1.0/me/mailfolders('inbox')/messages"}):
+            return False
+        query = parse_qs(parsed.query, keep_blank_values=True, max_num_fields=12)
+        if set(query) - {"$top", "$orderby", "$filter", "$select", "$skip", "$skiptoken"}:
+            return False
+        if len(query.get("$select", [])) != 1 or query.get("$filter") != [original.get("$filter")]:
+            return False
+        # Preserve the explicit metadata projection: never expand into bodies or attachments.
+        if set(query["$select"][0].split(",")) != set(original.get("$select", "").split(",")):
+            return False
+        top = query.get("$top")
+        return top is None or (len(top) == 1 and top[0].isascii() and top[0].isdigit()
+                               and len(top[0]) <= 2 and 1 <= int(top[0]) <= MAIL_PAGE_SIZE)
+    except ValueError:
+        return False
+
+def mail_page(payload, key, *, allow_omitted=False):
+    if not isinstance(payload, dict) or "error" in payload:
+        raise MailWindowIncomplete("Mail service returned unrecognized inbox data.")
+    if allow_omitted and key not in payload:
+        # Gmail omits the repeated messages field on an empty result.
+        return []
+    items = payload.get(key)
+    if not isinstance(items, list) or len(items) > MAIL_PAGE_SIZE or any(not isinstance(row, dict) for row in items):
+        raise MailWindowIncomplete("Mail service returned a malformed or oversized inbox page.")
+    return items
+
+def mail_headers(advertised):
+    # An ambiguous duplicate header is not a classification signal.
+    attrs, dup = {}, set()
+    for entry in advertised[:250]:
+        name, value = entry.get("name"), entry.get("value")
+        if not isinstance(name, str) or not isinstance(value, str):
+            continue
+        name = name.casefold()
+        if name not in {"subject", "from", "list-id", "list-unsubscribe", "precedence"}:
+            continue
+        if name in attrs:
+            dup.add(name)
+        attrs[name] = value[:1024].strip()
+    return {k:v for k,v in attrs.items() if k not in dup}
+
+def mail_sender(value, display=None):
+    if not isinstance(value, str) or re.search(r"[\x00-\x1f\x7f]", value):
+        return "", ""
+    name, addr = parseaddr(value) if display is None else (display, value)
+    return clean(name,120), addr.casefold() if ADDRESS.fullmatch(addr) else ""
+
+def original_mail_link(source, value):
+    if not link(value):
+        return ""
+    try:
+        parsed = urlsplit(value)
+        whitelist = ({"mail.google.com"} if source == "gmail" else
+                     {"outlook.office.com", "outlook.office365.com", "outlook.live.com"})
+        if parsed.hostname not in whitelist or parsed.port is not None:
+            return ""
+        path = parsed.path.casefold()
+        if not path.startswith(("/mail/", "/owa/")):
+            return ""
+        return value
+    except ValueError:
+        return ""
+
+def receipt(source, ident, title, epoch, sender_name, sender_email, headers, url, *, important=False,
+            promotion=False):
+    raw_list = headers.get("list-id", "")
+    match = re.search(r"<([^<>]+)>\s*$", raw_list)
+    suffix = (match[1] if match else raw_list).strip().casefold()
+    list_id = suffix if LIST_ID.fullmatch(suffix) else ""
+    # Never surface or follow the unsubscribe target itself.
+    unsubscribe = bool(re.search(r"<(?:https?://|mailto:)[^<>\s]+>", headers.get("list-unsubscribe", ""), re.I))
+    precedence = headers.get("precedence", "").casefold()
+    bulk = bool(list_id or (unsubscribe and precedence in {"bulk", "list", "junk"}))
+    row = item(source + ":" + ident, title, "", original_mail_link(source, url), utc_iso(epoch),
+               highlight=important or (isinstance(title, str) and is_relevant(title)))
+    return dict(row, source=source, subject=row["title"], received_epoch=epoch, sender_name=sender_name,
+                sender_email=sender_email, list_id=list_id, has_list_unsubscribe=unsubscribe, is_bulk=bulk,
+                is_promotion=promotion, is_important=important)
+
 def draft_reply(subject, body):
     """A local draft template; no provider can write, draft, or send remotely."""
     subject, body = clean(subject, 160), clean(body, 1000)
@@ -102,7 +212,35 @@ class Connectors:
         except (AttributeError, KeyError, TypeError, ValueError):
             raise ConnectorError(f"{name} returned unexpected data.") from None
 
-    def get(self, source, path, query=None, *, token=None, binary=False, accept=None):
+    def fetch_mail_since(self, source, since, until=None):
+        """Read explicitly requested inbox metadata over UTC epoch seconds [since, until).
+
+        A returned list is a complete scan of the bounded provider result, including
+        an empty list. Provider or pagination errors raise; no partial list is returned.
+        """
+        if source not in {"gmail", "outlook"}:
+            raise ConnectorError("Receipt windows are supported only for Gmail or Outlook.")
+        if until is None:
+            until = self.clock().timestamp()
+        if not (valid_epoch(since) and valid_epoch(until) and since < until):
+            raise ConnectorError("Use a non-empty receipt window in UTC epoch seconds.")
+        try:
+            token = self.tokens(source)
+        except OAuthError as exc:
+            raise ConnectorError(str(exc)) from None
+        if not token:
+            raise ConnectorError(f"{source} is not authenticated for receipt scanning.")
+        deadline = time.monotonic() + MAIL_FETCH_BUDGET
+        def read(path, query=None, **kwargs):
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise MailWindowIncomplete("Mail scan budget exhausted. Retry this receipt window or shorten it.")
+            return self.get(source, path, query, token=token, timeout=min(8, remaining), **kwargs)
+        records = self._gmail_receipts(since, until, read) if source == "gmail" else self._outlook_receipts(since, until, read)
+        return sorted(records, key=lambda row: (row["received_epoch"], row["id"]))
+
+    def get(self, source, path, query=None, *, token=None, binary=False, accept=None,
+            timeout=12, continuation=None, immutable_mail_ids=False):
         if not re.fullmatch(r"/[A-Za-z0-9_./%-]+", path) or path.startswith("//"):
             raise ConnectorError("Invalid connector path.")
         if token is None:
@@ -115,10 +253,17 @@ class Connectors:
             headers["X-GitHub-Api-Version"] = "2026-03-10"
         if token:
             headers["Authorization"] = "Bearer " + token
-        url = "https://" + HOSTS[source] + path + ("?" + urlencode(query) if query else "")
+        if immutable_mail_ids:
+            headers["Prefer"] = 'IdType="ImmutableId"'
+        if continuation is not None:
+            if source != "outlook" or path != GRAPH_INBOX or not safe_graph_continuation(continuation, query or {}):
+                raise MailWindowIncomplete("Outlook returned an invalid inbox continuation.")
+            url = continuation
+        else:
+            url = "https://" + HOSTS[source] + path + ("?" + urlencode(query, doseq=True) if query else "")
         request = Request(url, headers=headers, method="GET")
         try:
-            with self.opener.open(request, timeout=12) as response:
+            with self.opener.open(request, timeout=timeout) as response:
                 raw = response.read(524289)
             if len(raw) > 524288:
                 raise ConnectorError(f"{source} response exceeded the preview limit.")
@@ -136,6 +281,107 @@ class Connectors:
             raise ConnectorError(f"{source} returned {code}. {detail}") from None
         except (URLError, OSError, ValueError, HTTPException, RecursionError):
             raise ConnectorError(f"Unable to read {source} right now.") from None
+
+    def _gmail_receipts(self, since, until, read):
+        base = "/gmail/v1/users/me/messages"
+        # Gmail q granularity is whole seconds, so pad before enforcing the
+        # exact half-open range with provider-provided internalDate milliseconds.
+        query = {
+            "labelIds":"INBOX", "maxResults":MAIL_PAGE_SIZE,
+            "q":f"after:{max(0, math.floor(since)-1)} before:{math.ceil(until)+1}",
+            "fields":"messages(id),nextPageToken",
+        }
+        ids, page_tokens = set(), set()
+        for _ in range(MAIL_MAX_PAGES):
+            page = read(base, query)
+            for row in mail_page(page, "messages", allow_omitted=True):
+                ident = row.get("id")
+                if not permitted_id(ident):
+                    raise MailWindowIncomplete("Gmail returned an invalid message identity.")
+                ids.add(ident)
+            if len(ids) > MAIL_MAX_ROWS:
+                raise MailWindowIncomplete("Gmail exceeded the mail receipt row cap.")
+            more = page.get("nextPageToken")
+            if more is None:
+                break
+            if (not isinstance(more, str) or not 1 <= len(more) <= 2048
+                    or not more.isascii() or re.search(r"[\s\x00-\x1f\x7f]", more) or more in page_tokens):
+                raise MailWindowIncomplete("Gmail returned an invalid inbox continuation.")
+            page_tokens.add(more)
+            query = {**query, "pageToken":more}
+        else:
+            # No metadata lookup on an already-known incomplete slice.
+            raise MailWindowIncomplete("Gmail exceeded the mail receipt page cap. Shorten the window.")
+        output = []
+        for ident in sorted(ids):
+            data = read(base + "/" + ident, {
+                "format":"metadata", "metadataHeaders":MAIL_METADATA_HEADERS,
+                "fields":"id,internalDate,labelIds,payload(headers(name,value))",
+            })
+            if not isinstance(data, dict) or data.get("id") != ident:
+                raise MailWindowIncomplete("Gmail returned inconsistent message metadata.")
+            value = data.get("internalDate")
+            if (not isinstance(value, str) or not re.fullmatch(r"\d{1,15}", value, re.ASCII)
+                    or not valid_epoch(int(value) / 1000)):
+                raise MailWindowIncomplete("Gmail message receipt timestamp is unavailable.")
+            epoch = int(value) / 1000
+            if not since <= epoch < until:
+                continue
+            label_values = data.get("labelIds")
+            labels = set(x for x in label_values if isinstance(x, str)) if isinstance(label_values, list) else set()
+            meta = mail_headers(rows(data.get("payload"), "headers"))
+            sender_name, sender_email = mail_sender(meta.get("from", ""))
+            output.append(receipt("gmail", ident, meta.get("subject"), epoch, sender_name, sender_email, meta,
+                                  "https://mail.google.com/mail/u/0/#inbox/" + ident,
+                                  important="IMPORTANT" in labels, promotion="CATEGORY_PROMOTIONS" in labels))
+        return output
+
+    def _outlook_receipts(self, since, until, read):
+        # Keep receivedDateTime first in filter and order by the same field, per Graph.
+        query = {
+            "$top":MAIL_PAGE_SIZE, "$orderby":"receivedDateTime asc",
+            "$filter":f"receivedDateTime ge {utc_iso(since)} and receivedDateTime lt {utc_iso(until)}",
+            "$select":"id,subject,from,importance,receivedDateTime,webLink,internetMessageHeaders",
+        }
+        output, links, seen = [], set(), set()
+        continuation = None
+        for _ in range(MAIL_MAX_PAGES):
+            page = read(GRAPH_INBOX, query, continuation=continuation, immutable_mail_ids=True)
+            for data in mail_page(page, "value"):
+                ident = data.get("id")
+                if not isinstance(ident, str) or not GRAPH_MAIL_ID.fullmatch(ident):
+                    raise MailWindowIncomplete("Outlook returned an invalid message identity.")
+                received = date(data.get("receivedDateTime"))
+                if received is None or received.tzinfo is None:
+                    raise MailWindowIncomplete("Outlook message receipt timestamp is unavailable.")
+                try:
+                    epoch = received.timestamp()
+                except (OverflowError, ValueError, OSError):
+                    raise MailWindowIncomplete("Outlook message receipt timestamp is invalid.") from None
+                if not valid_epoch(epoch):
+                    raise MailWindowIncomplete("Outlook message receipt timestamp is invalid.")
+                if ident in seen:
+                    continue
+                seen.add(ident)
+                if len(seen) > MAIL_MAX_ROWS:
+                    raise MailWindowIncomplete("Outlook exceeded the mail receipt row cap.")
+                if not since <= epoch < until:
+                    continue
+                sender_obj = data.get("from")
+                addr = sender_obj.get("emailAddress") if isinstance(sender_obj, dict) else None
+                addr = addr if isinstance(addr, dict) else {}
+                meta = mail_headers(rows(data, "internetMessageHeaders"))
+                sender_name, sender_email = mail_sender(addr.get("address"), addr.get("name"))
+                output.append(receipt("outlook", hashlib.sha256(ident.encode()).hexdigest(), data.get("subject"),
+                                      epoch, sender_name, sender_email, meta, data.get("webLink"),
+                                      important=data.get("importance") == "high"))
+            continuation = page.get("@odata.nextLink")
+            if continuation is None:
+                return output
+            if not safe_graph_continuation(continuation, query) or continuation in links:
+                raise MailWindowIncomplete("Outlook returned an invalid inbox continuation.")
+            links.add(continuation)
+        raise MailWindowIncomplete("Outlook exceeded the mail receipt page cap. Shorten the window.")
 
     def _gmail(self):
         token = self.tokens("gmail")
