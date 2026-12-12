@@ -17,7 +17,15 @@ SPAN = r"([0-9]{1,4})\s*(minutes?|mins?|hours?|hrs?)"
 LATER = re.compile(r"^(?:please )?remind me in "+SPAN+r"(?:\s+(?:(?:to|about)\s+)?(.*))?$",re.I)
 AFTER = re.compile(r"^(?:please )?remind me (?:to|about) (.+?)\s+in "+SPAN+r"$",re.I)
 CORRECT_COUNT = re.compile(r"^(?:actually[, ]+)?(?:make it|change it to|instead)\s+([0-9]{1,3})$",re.I)
-CORRECT_TIME = re.compile(r"^(?:(?:make it|change it to) )?(?:in )?"+SPAN+r"$",re.I)
+CORRECT_TIME = re.compile(r"^(?:actually[, ]+)?(?:(?:make it|change it to) )?(?:in )?"+SPAN+r"$",re.I)
+EDIT_TITLE = re.compile(r"^(?:actually[, ]+)?(?:change|update) the (?:(task|reminder) )?title to (.+)$",re.I)
+EDIT_TIME = re.compile(r"^(?:actually[, ]+)?(?:change|update) the reminder time to (?:in )?"+SPAN+r"$",re.I)
+SHOW_TASKS = re.compile(r"^(?:(?:please|can you) )?(?:show(?: me)?|list) (?:my |the )?(?:open |pending |remaining )?(?:tasks|to-?do list)$",re.I)
+SHOW_REMINDERS = re.compile(r"^(?:(?:please|can you) )?(?:show(?: me)?|list) (?:my |the )?(?:active |upcoming )?reminders$",re.I)
+ASK_TASKS = re.compile(r"^(?:what (?:do i still (?:have|need) to do|(?:open |pending )?tasks do i (?:still )?have)|what(?:'s| is) on my to-?do list|do i have any (?:open |pending )?tasks)$",re.I)
+ASK_REMINDERS = re.compile(r"^(?:what (?:(?:active |upcoming )?reminders do i have|reminders are (?:active|coming up))|do i have any (?:active |upcoming )?reminders)$",re.I)
+NEXT_REMINDER = re.compile(r"^(?:what(?:'s| is)|when(?:'s| is)) my next reminder$",re.I)
+NEXT_TASK = re.compile(r"^what(?:'s| is) my next task$",re.I)
 PRACTICE = re.compile(r"\b(?:practice|aptitude|questions|exercises|problems|revise|study)\b",re.I)
 CANCEL = {"never mind","nevermind","cancel that","dismiss it","don't save it"}
 APPROVE = {"yes","save it","set it","do that","confirm"}
@@ -64,9 +72,10 @@ def _duration(amount, unit):
     return minutes
 
 
-def _propose(bot,kind,title,minutes=None):
+def _propose(bot,kind,title,minutes=None,*,due=None):
     now=bot.store.clock()
-    due=60*ceil((now+minutes*60)/60) if minutes is not None else None
+    if minutes is not None:
+        due=60*ceil((now+minutes*60)/60)
     token=token_hex(8)
     can_practice=kind=="task" and bool(PRACTICE.search(title)) and bot.agent.provider is not None
     obj={"id":token,"kind":kind,"title":title,"due":due,"expires":now+TTL,
@@ -140,6 +149,45 @@ def pause(bot):
     _pause_text_confirmation(bot,_pending(bot))
 
 
+def _read_kind(text):
+    query=text.rstrip("?").strip().replace("’","'")
+    if SHOW_TASKS.fullmatch(query) or ASK_TASKS.fullmatch(query):
+        return "task",False
+    if SHOW_REMINDERS.fullmatch(query) or ASK_REMINDERS.fullmatch(query):
+        return "reminder",False
+    if NEXT_TASK.fullmatch(query):
+        return "task",True
+    if NEXT_REMINDER.fullmatch(query):
+        return "reminder",True
+    return None
+
+
+def _read_cards(bot,kind,first):
+    # Uses the existing cards and callback grammar. No app, model, or saved-record write.
+    from .telegram_cards import _local_lines, button, reply
+    limit=1 if first else 5
+    if kind=="task":
+        rows=[r for r in bot.store.actions("task",limit+1) if r["status"]=="open"]
+        title="📋 Next open task" if first else "📋 Open tasks"
+        empty="No open tasks."
+    else:
+        rows=[r for r in bot.store.reminders(limit+1) if r["state"]=="active"]
+        title="🔔 Next active reminder" if first else "🔔 Active reminders"
+        empty="No active reminders."
+    if not rows:
+        title=empty
+    lines=[title]
+    keys=[]
+    for row in rows[:limit]:
+        lines += [""]+_local_lines(bot.store,kind,row)
+        ident=row["id"]
+        keys.append([button(f"View #{ident}",f"v1:{kind[0]}:v:{ident}")])
+    if not first and len(rows)>limit:
+        lines += ["",f"Tap All {kind}s for more."]
+    keys.append([button(f"All {kind}s",f"v1:p:{kind[0]}:1")])
+    return reply(bot,"\n".join(lines),keys)
+
+
 def handle(bot,value):
     """Return Telegram replies for a recognized local phrase, else None."""
     if not isinstance(value,str) or not value or value.startswith("/"):
@@ -150,21 +198,43 @@ def handle(bot,value):
         return None
     text=" ".join(value.strip().split()).rstrip(".!").strip()
     lower=text.casefold()
+    if read:=_read_kind(text):
+        _pause_text_confirmation(bot,pending)
+        return _read_cards(bot,*read)
     if pending and lower in CANCEL:
         return choose(bot,"v1:c:d:"+pending["id"])
     if pending and lower in APPROVE and pending.get("text_confirm"):
         return choose(bot,"v1:c:s:"+pending["id"])
     if lower in APPROVE and pending:
         return _reply(bot,"Did you mean the earlier proposal? Use its labeled button to confirm it.")
+    if "?" not in text and (m:=EDIT_TITLE.fullmatch(text)):
+        _pause_text_confirmation(bot,pending)
+        requested=m[1].casefold() if m[1] else None
+        if (not pending or (requested and requested!=pending["kind"])
+                or (requested is None and not pending.get("text_confirm"))):
+            return _reply(bot,"I don't have a matching current proposal to rename. Nothing changed.")
+        if pending["kind"]=="reminder" and pending["due"]<=bot.store.clock():
+            return _reply(bot,"The proposed reminder time has passed. Tell me a new time first. Nothing was set.")
+        return _propose(bot,pending["kind"],_short_title(m[2]),due=pending["due"])
+    if "?" not in text and (m:=EDIT_TIME.fullmatch(text)):
+        _pause_text_confirmation(bot,pending)
+        if not pending or pending["kind"]!="reminder":
+            return _reply(bot,"There isn't a pending reminder to change. Nothing was set.")
+        return _propose(bot,"reminder",pending["title"],_duration(m[1],m[2]))
     if pending and pending["kind"]=="task" and (m:=CORRECT_COUNT.fullmatch(text)):
+        _pause_text_confirmation(bot,pending)
+        if not pending.get("text_confirm"):
+            return _reply(bot,"Tell me the new task title with ‘change the task title to …’. Nothing was saved.")
         matches=list(re.finditer(r"\b[0-9]{1,3}\b",pending["title"]))
         if len(matches)==1 and int(m[1])>0:
             hit=matches[0]
             changed=pending["title"][:hit.start()]+str(int(m[1]))+pending["title"][hit.end():]
             return _propose(bot,"task",_short_title(changed))
-        _pause_text_confirmation(bot,pending)
         return _reply(bot,"Which number should I change? Send the updated task title. Nothing was saved.")
     if pending and pending["kind"]=="reminder" and (m:=CORRECT_TIME.fullmatch(text)):
+        _pause_text_confirmation(bot,pending)
+        if not pending.get("text_confirm"):
+            return _reply(bot,"Use ‘change the reminder time to 20 minutes’ for the pending proposal. Nothing was set.")
         return _propose(bot,"reminder",pending["title"],_duration(m[1],m[2]))
     if "?" in text:
         _pause_text_confirmation(bot,pending)
