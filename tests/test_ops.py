@@ -9,7 +9,7 @@ import unittest
 from contextlib import closing
 from pathlib import Path
 
-from nudge.ops import OpsError, health, prune, restore, snapshot
+from nudge.ops import OpsError, health, prune, restore, snapshot, verify_backup
 from nudge.store import Store
 
 BASE = Path(__file__).resolve().parents[1]
@@ -48,6 +48,68 @@ class Operations(unittest.TestCase):
         self.assertFalse(Path(str(copy) + "-wal").exists())
         self.assertFalse(Path(str(copy) + "-shm").exists())
         self.assertFalse(list(self.backups.glob(".nudge-*")))
+
+    def test_verify_backup_cli_checks_readback_without_restore_or_write(self):
+        copy = snapshot(self.db, self.backups)
+        before = copy.read_bytes(), copy.stat().st_mtime_ns
+        listing = list(self.backups.iterdir())
+        result = subprocess.run(
+            ["/usr/bin/python3", "-m", "nudge.ops", "verify-backup", str(copy), "--max-age-hours", "30"],
+            cwd=BASE, capture_output=True, text=True, timeout=10,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(json.loads(result.stdout)["sqlite"], "ok")
+        self.assertNotIn("Sample", result.stdout)
+        self.assertEqual(before, (copy.read_bytes(), copy.stat().st_mtime_ns))
+        self.assertEqual(listing, list(self.backups.iterdir()))
+        self.assertEqual(self._rows(self.db), [("Sample",)])
+
+    def test_verify_backup_rejects_staleness_and_invalid_age_options(self):
+        copy = snapshot(self.db, self.backups)
+        os.utime(copy, (1000, 1000))
+        with self.assertRaisesRegex(OpsError, "freshness"):
+            verify_backup(copy, now=4601, max_age_hours=1)
+        with self.assertRaisesRegex(OpsError, "future"):
+            verify_backup(copy, now=900)
+        for value in (float("nan"), float("inf"), 0, -1):
+            with self.subTest(value=value), self.assertRaisesRegex(OpsError, "positive"):
+                verify_backup(copy, max_age_hours=value)
+
+    def test_verify_backup_rejects_wal_sidecars_non_nudge_and_corruption(self):
+        copy = snapshot(self.db, self.backups)
+        wal = Path(str(copy) + "-wal")
+        wal.symlink_to(self.root / "nonexistent")
+        with self.assertRaisesRegex(OpsError, "sidecars"):
+            verify_backup(copy)
+        wal.unlink()
+        with copy.open("r+b") as file:
+            file.seek(18)
+            file.write(b"\x02\x02")
+        with self.assertRaisesRegex(OpsError, "header"):
+            verify_backup(copy)
+        other = self.root / "not-nudge.sqlite3"
+        with closing(sqlite3.connect(other)) as db:
+            db.execute("CREATE TABLE other (id INT)")
+        other.chmod(0o600)
+        with self.assertRaisesRegex(OpsError, "Nudge database"):
+            verify_backup(other)
+        copy = snapshot(self.db, self.backups)
+        with copy.open("r+b") as file:
+            file.truncate(120)
+        with self.assertRaisesRegex(OpsError, "integrity"):
+            verify_backup(copy)
+
+    def test_verify_backup_rejects_loose_permissions_and_cli_never_prints_path(self):
+        copy = snapshot(self.db, self.backups)
+        copy.chmod(0o644)
+        result = subprocess.run(
+            ["/usr/bin/python3", "-m", "nudge.ops", "verify-backup", str(copy)],
+            cwd=BASE, capture_output=True, text=True, timeout=10,
+        )
+        self.assertEqual(result.returncode, 1)
+        self.assertEqual(result.stdout, "")
+        self.assertIn("owner-only", result.stderr)
+        self.assertNotIn(str(copy), result.stderr)
 
     def test_restore_needs_explicit_confirmation_keeps_old_state(self):
         copy = snapshot(self.db, self.backups)

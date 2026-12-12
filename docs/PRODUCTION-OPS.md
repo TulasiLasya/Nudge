@@ -83,6 +83,23 @@ The tool validates that the snapshot is a Nudge database, takes a pre-restore ba
 
 Do a restore drill with **a separate private test DB**: run the same restore with **--db /private/test-dir/data.sqlite3** before the subcommand and verify the expected records using a command or SQLite query against that test DB. Do not reuse your production bot token for a second worker.
 
+### Verify backup readback before depending on it
+
+Use the exact snapshot filename from the backup log, not `data.sqlite3`. The offline verifier checks the file is private, standalone and uncorrupted and has the Nudge schema. It can run without the production bot or provider credentials:
+
+    cd ~/.local/share/nudge/app
+    python3 -m nudge.ops verify-backup \
+        "$HOME/.local/state/nudge/backups/EXACT-BACKUP-FILENAME.sqlite3" --max-age-hours 30
+
+Expect exit 0 with `"verified": true` and `"sqlite": "ok"`. Use the 30-hour freshness limit for daily on-host backups; if it fails, check the backup timer and journal rather than changing the file timestamp. The age is based on the file's modification time, not cryptographic provenance. You can also verify a detached copy retrieved from encrypted off-host storage; preserve its original timestamp if checking freshness there. The verifier makes no database writes and doesn't prove you can recover your expected records, so also run the isolated restore drill during initial acceptance and after changes to the backup procedure.
+
+### Production go/no-go for the 24/7 pilot
+
+- **Code-tested only:** Automated tests, preflight, staged systemd verification and a synthetic SQLite readback exercise do not validate your bot token, provider consent or server uptime.
+- **Confirm on your host:** The selected host stays awake without your laptop; confirm SSH/recovery access, persistent disk, one bot process per token, and allowed costs. Check `Linger=yes`, an active service and both timers. Make sure the worker starts after logout and one planned reboot without an SSH login.
+- **Confirm in live Telegram:** In the owner’s private chat check `/start`, a task readback and one disposable reminder scheduled before restarting the worker. Confirm exactly one receipt and that the health command reports polling, healthy SQLite and recent Telegram contact. Do not leave a second poller running. Optional Gmail or Gemini authorizations are separate.
+- **Confirm recoverability:** Repeat backup readback against a fresh on-host snapshot and verify at least one private off-host copy. Restore only to an isolated test DB and check expected records. If service launch, live reminder, persistent startup or backup recovery fails, stop the rollout and retain the known-good data backup; don't replace the live database to make a check pass.
+
 ## 6. Upgrade and roll back
 
 1. Back up, stop the bot during the change, and note the durable version location with **readlink -f ~/.local/share/nudge/app**.

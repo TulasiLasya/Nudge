@@ -116,6 +116,41 @@ def prune(directory, *, keep=14):
         sync_dir(directory)
     return max(0, len(paths) - keep)
 
+def verify_backup(path, *, max_age_hours=None, now=None):
+    """Check an existing standalone backup without writing it or opening the live DB."""
+    if max_age_hours is not None and (not math.isfinite(max_age_hours) or max_age_hours <= 0):
+        raise OpsError("Backup age limit must be a positive, finite number of hours.")
+    with closing_file_descriptor(os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)) as fd:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077:
+            raise OpsError("Backup must be an owner-only regular file (0600 or stricter).")
+        age = (time.time() if now is None else now) - info.st_mtime
+        if age < -30:
+            raise OpsError("Backup file timestamp is in the future; check the host clock.")
+        if max_age_hours is not None and age > max_age_hours * 3600:
+            raise OpsError("Backup is older than the configured freshness limit.")
+        if any(os.path.lexists(str(path) + s) for s in ("-journal", "-wal", "-shm")):
+            raise OpsError("Backup must be standalone, without SQLite sidecars.")
+        # 1/1 are the read/write versions for rollback-journal SQLite files.
+        # Do not treat a lone copy of a WAL-mode database as a valid backup.
+        header = os.read(fd, 20)
+        if not header.startswith(b"SQLite format 3\0") or header[18:20] != b"\x01\x01":
+            raise OpsError("Backup must have a standalone SQLite header (not WAL mode).")
+        try:
+            uri = path.absolute().as_uri() + "?mode=ro&immutable=1"
+            with closing(sqlite3.connect(uri, uri=True, timeout=3)) as db:
+                deadline = time.monotonic() + 90
+                db.set_progress_handler(lambda: time.monotonic() >= deadline, 10_000)
+                validate_db(db, check="integrity_check")
+        except sqlite3.Error:
+            raise OpsError("Backup integrity check could not complete on the standalone SQLite file.") from None
+        after = path.lstat()
+        if (info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns) != (
+                after.st_dev, after.st_ino, after.st_size, after.st_mtime_ns, after.st_ctime_ns):
+            raise OpsError("Backup changed during verification; verify a stable copy.")
+    return {"verified": True, "sqlite": "ok", "file_age_seconds": max(0, round(age))}
+
+
 def restore(source, target, destination, *, confirm_stopped=False):
     """Restore a Nudge backup. Operator must first stop all Nudge processes."""
     if not confirm_stopped:
@@ -205,6 +240,9 @@ def main(argv=None):
                        default=Path(os.environ.get("NUDGE_HEALTH_FILE", DEFAULT / "health.json")))
     check.add_argument("--max-age", type=int, default=240)
     check.add_argument("--telegram-age", type=int, default=300)
+    audit = commands.add_parser("verify-backup", help="check a standalone backup without restoring it")
+    audit.add_argument("source", type=Path)
+    audit.add_argument("--max-age-hours", type=float)
     recovery = commands.add_parser("restore")
     recovery.add_argument("source", type=Path)
     recovery.add_argument("--confirm-stopped", action="store_true")
@@ -222,6 +260,9 @@ def main(argv=None):
             print("Old scheduled backups removed:", prune(args.backups, keep=args.keep))
         if args.command == "prune":
             print("Old scheduled backups removed:", prune(args.backups, keep=args.keep))
+        if args.command == "verify-backup":
+            print(json.dumps(verify_backup(args.source, max_age_hours=args.max_age_hours), sort_keys=True))
+            return 0
         if args.command == "restore":
             safety = restore(args.source, args.db, args.backups, confirm_stopped=args.confirm_stopped)
             print("Database restored. Pre-restore safety copy:", safety.name if safety else "no prior DB")
