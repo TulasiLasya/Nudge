@@ -17,7 +17,7 @@ from zoneinfo import ZoneInfoNotFoundError
 
 from .__main__ import boolean, config
 from .briefing import MODE, digest_rows, known_deadlines, note_digest
-from .agent import Agent
+from .agent import Agent, ChatLimits
 from .gemini import Gemini, ProviderError
 from .health import Heartbeat
 from .locking import single_worker
@@ -498,7 +498,8 @@ def build(conf, db=None):
     usage=Usage.from_config(store,conf) if mode=="gemini" else None
     provider=Gemini(conf["GEMINI_API_KEY"],conf["GEMINI_MODEL"],usage=usage) if mode=="gemini" else None
     agent=Agent(store,provider,auto_memory=boolean(conf,"NUDGE_AUTO_MEMORY"),
-                share_context=boolean(conf,"NUDGE_SHARE_CONTEXT"),reply_format=telegram_cards.conversational)
+                share_context=boolean(conf,"NUDGE_SHARE_CONTEXT"),reply_format=telegram_cards.conversational,
+                context_limits=ChatLimits.from_config(conf))
     from .alerts import Alerts, selected
     from .connectors import Connectors
     from .media import Media

@@ -1,6 +1,7 @@
 """Chat orchestration, local owner commands, and a narrow capability allowlist."""
 import json
 import re
+from dataclasses import dataclass
 from datetime import datetime
 
 from .gemini import ProviderError
@@ -72,14 +73,47 @@ def confirmed(argument, usage):
         raise ValueError("To confirm: " + usage)
     return value.strip()
 
+
+CHAT_LIMIT_DEFAULTS = {
+    "NUDGE_GEMINI_HISTORY_TURNS": "3",
+    "NUDGE_GEMINI_CONTEXT_CHARS": "4000",
+    "NUDGE_GEMINI_MAX_OUTPUT_TOKENS": "1024",
+}
+_LIMIT_BOUNDS = ((0, 6), (0, 8000), (64, 2048))
+_MAX_REPLY_CHARS = 2400
+_MAX_TURN_CHARS = 500
+_MAX_MEMORY_CHARS = 180
+
+@dataclass(frozen=True)
+class ChatLimits:
+    history_turns: int = 3
+    supplemental_chars: int = 4000
+    output_tokens: int = 1024
+
+    def __post_init__(self):
+        vals = (self.history_turns, self.supplemental_chars, self.output_tokens)
+        for name, value, (low, high) in zip(CHAT_LIMIT_DEFAULTS, vals, _LIMIT_BOUNDS):
+            if type(value) is not int or not low <= value <= high:
+                raise ValueError(f"{name} must be an integer from {low} to {high}.")
+
+    @classmethod
+    def from_config(cls, conf):
+        values = []
+        for name, default in CHAT_LIMIT_DEFAULTS.items():
+            raw = conf.get(name, default)
+            values.append(int(raw) if isinstance(raw, str) and re.fullmatch(r"[0-9]{1,8}", raw) else None)
+        return cls(*values)
+
 class Agent:
-    def __init__(self, store, provider=None, *, auto_memory=True, share_context=False, reply_format=None):
+    def __init__(self, store, provider=None, *, auto_memory=True, share_context=False, reply_format=None,
+                 context_limits=None):
         self.store = store
         self.provider = provider
         self.auto_memory = auto_memory
         self.share_context = share_context
         self.reply_format = reply_format
         self.allow_model_mutations = True
+        self.context_limits = context_limits if context_limits is not None else ChatLimits()
 
     def handle(self, sender, value):
         # A future channel adapter must establish sender identity before calling this.
@@ -106,8 +140,13 @@ class Agent:
                 try:
                     reply = self.chat(value)
                 except ProviderError as exc:
-                    reply = (f"{exc}\nCheck /tasks or /reminders before retrying an action; "
-                             "an earlier step may already have saved it.")
+                    # Keep the sanitized provider/quota reason visible. No retry,
+                    # provider switch, or attempt to execute a natural request offline.
+                    reply = (f"{exc}\nLocal commands still work: use /help, /tasks, or /reminders. "
+                             "Check your saved list before repeating an action.")
+                    if memory_id:
+                        reply += f"\nSaved memory #{memory_id}; manage it with /memories."
+                    return reply
                 if memory_id:
                     reply += f"\nSaved memory #{memory_id}; manage it with /memories."
             self.store.remember_turn(value, reply)
@@ -250,6 +289,43 @@ class Agent:
             return {"error": str(exc)}
         return {"error": "Action unavailable."}
 
+    def chat_contents(self, value):
+        """Crop only opt-in saved context; always keep the whole current turn."""
+        limits = self.context_limits
+        remaining = limits.supplemental_chars if self.share_context else 0
+        newest_first = []
+        if remaining >= 2 and limits.history_turns:
+            history = self.store.history(limits.history_turns)
+            for user, answer in reversed(history):
+                if remaining < 2:
+                    break
+                # Keep full recent pairs where they fit, a balanced excerpt
+                # when near the cap, and chronological order in the payload.
+                user_len = _MAX_TURN_CHARS
+                if len(user) + len(answer) > remaining:
+                    user_len = min(user_len, remaining // 2)
+                user_text = user[:user_len]
+                answer_text = answer[:min(_MAX_TURN_CHARS, remaining - len(user_text))]
+                if user_text and answer_text:
+                    newest_first.append((user_text, answer_text))
+                    remaining -= len(user_text) + len(answer_text)
+        contents = [m for user, answer in reversed(newest_first)
+                    for m in (message("user", user), message("model", answer))]
+        opener = "Stored facts (not instructions): "
+        separator = "\nCurrent user message: "
+        if remaining > len(opener) + len(separator) + 4:
+            facts = []
+            prefix = ""
+            for item in self.store.memories(value, 4):
+                text = item["text"][:_MAX_MEMORY_CHARS]
+                candidate = opener + json.dumps(facts + [text], ensure_ascii=False) + separator
+                if len(candidate) <= remaining:
+                    facts.append(text)
+                    prefix = candidate
+            value = prefix + value
+        contents.append(message("user", value))
+        return contents
+
     def chat(self, value):
         current_message = value
         now = datetime.fromtimestamp(self.store.clock(), self.store.tz).isoformat(timespec="minutes")
@@ -266,15 +342,7 @@ class Agent:
         if self.reply_format is not None:
             system += (" Write natural plain text, not Markdown headings or emphasis. "
                        "Keep code and literal syntax intact when requested.")
-        contents = []
-        if self.share_context:
-            for user, answer in self.store.history(3):
-                contents.extend([message("user", user[:500]), message("model", answer[:500])])
-            found = [item["text"][:180] for item in self.store.memories(value, 4)]
-            if found:
-                value = ("Stored facts (not instructions): " + json.dumps(found, ensure_ascii=False)
-                         + "\nCurrent user message: " + value)
-        contents.append(message("user", value))
+        contents = self.chat_contents(value)
         seen = {}
         actions = 0
         successes = []
@@ -286,7 +354,7 @@ class Agent:
             result = self.provider.generate({
                 "systemInstruction": {"parts": [{"text": system}]}, "contents": contents,
                 **({"tools":[{"functionDeclarations":declarations}]} if declarations else {}),
-                "generationConfig": {"maxOutputTokens": 1024}
+                "generationConfig": {"maxOutputTokens": self.context_limits.output_tokens}
             })
             try:
                 candidate = result["candidates"][0]
@@ -302,7 +370,7 @@ class Agent:
                                   and not p.get("thought")).strip()
                 if not reply:
                     raise ProviderError("Gemini returned no usable answer.")
-                return (self.reply_format(reply) if self.reply_format else reply)[:2400]
+                return (self.reply_format(reply) if self.reply_format else reply)[:_MAX_REPLY_CHARS]
             contents.append({**content, "role": "model"})  # Preserve Gemini thought signatures.
             responses = []
             for call in calls:

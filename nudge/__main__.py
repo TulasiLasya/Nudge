@@ -8,7 +8,7 @@ import threading
 from pathlib import Path
 from zoneinfo import ZoneInfoNotFoundError
 
-from .agent import Agent
+from .agent import Agent, ChatLimits, CHAT_LIMIT_DEFAULTS
 from .gemini import Gemini
 from .store import Store
 from .usage import Usage
@@ -18,6 +18,7 @@ from .oauth import CONFIG as CONNECTOR_CONFIG
 
 DEFAULTS = {
     **CONNECTOR_CONFIG,
+    **CHAT_LIMIT_DEFAULTS,
     "NUDGE_MODE": "offline", "NUDGE_DB": ".nudge/data.sqlite3",
     "NUDGE_TIMEZONE": "Asia/Kolkata", "NUDGE_AUTO_MEMORY": "1",
     "NUDGE_SHARE_CONTEXT": "0", "GEMINI_MODEL": "gemini-3.1-flash-lite",
@@ -122,7 +123,8 @@ def main(argv=None):
         usage = Usage.from_config(store,conf) if mode == "gemini" else None
         provider = Gemini(conf["GEMINI_API_KEY"], conf["GEMINI_MODEL"],usage=usage) if mode == "gemini" else None
         agent = Agent(store, provider, auto_memory=boolean(conf, "NUDGE_AUTO_MEMORY"),
-                      share_context=boolean(conf, "NUDGE_SHARE_CONTEXT"))
+                      share_context=boolean(conf, "NUDGE_SHARE_CONTEXT"),
+                      context_limits=ChatLimits.from_config(conf))
         console = Terminal(store, agent)
         if args.once is not None:
             print(safe_terminal(agent.handle(store.owner, args.once)))
