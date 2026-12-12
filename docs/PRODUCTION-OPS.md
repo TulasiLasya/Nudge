@@ -22,7 +22,20 @@ Set **TELEGRAM_BOT_TOKEN** and **TELEGRAM_OWNER_ID** locally. Set **NUDGE_MODE=g
 
 Use only one polling worker per bot token. Stop your laptop polling instance before starting the host worker or Telegram may report HTTP 409. If the bot already has a webhook, explicitly remove it using an authorized local configuration process before running long polling; do not put a bot token into a URL pasted into chat or browser history. An explicit webhook deployment is optional and needs HTTPS/reverse-proxy planning separately.
 
-## 3. Activate deliberately and perform a real acceptance test
+## 3. Run a static preflight before activation
+
+    cd ~/.local/share/nudge/app
+    python3 -m nudge.preflight
+
+Success is exit 0 and `"ready": true`. A false check identifies the settings or layout to fix, without printing secret values. This check uses the staged .env and the default unit layout, without taking interactive shell overrides into account. It neither starts the service nor reads or changes SQLite data, validates live credentials, or confirms network, linger, or systemd runtime health. The format-only tests are safe with a synthetic test config. To check staged unit syntax, optionally run:
+
+    cd ~/.config/systemd/user
+    systemd-analyze --user verify --man=no nudge.service nudge-backup.service \
+        nudge-backup.timer nudge-health.service nudge-health.timer
+
+A host without `systemd-analyze` cannot run this optional static unit check. A missing user-manager session is a separate deployment issue; inspect `systemctl --user status` and the host's login/linger setup. FFmpeg is optional and not required for the offline text/reminder pilot. In verbose unittest output, any skipped test includes its specific reason.
+
+## 4. Activate deliberately and perform a real acceptance test
 
 After configuration and stopping any other polling worker:
 
@@ -45,7 +58,7 @@ The runtime uses a graceful stop budget of 120 seconds. Telegram success must be
 
 **Test logout and reboot:** A user service only starts at boot and stays up after logout when the host's user manager is configured to do so. Check **loginctl show-user "$(id -un)" -p Linger**. If it says **Linger=no**, use **loginctl enable-linger "$(id -un)"** only if your host permits it and you want it. Some hosts require an administrator; if it is denied, ask the host owner or choose a managed process supervisor instead. Do not try to bypass policy. Check status again from a fresh SSH session and perform a controlled reboot test only when you own the machine and can recover it. The project does not claim 24/7 operation until this passes. [loginctl documentation](https://www.freedesktop.org/software/systemd/man/latest/loginctl.html).
 
-## 4. Data migration, backup and restore
+## 5. Data migration, backup and restore
 
 **Existing laptop state:** either start on the host with a blank database or explicitly migrate an online SQLite snapshot. Run this from the release root on the laptop, replacing placeholders by your actual paths (the command creates a private backup directory if needed):
 
@@ -70,7 +83,7 @@ The tool validates that the snapshot is a Nudge database, takes a pre-restore ba
 
 Do a restore drill with **a separate private test DB**: run the same restore with **--db /private/test-dir/data.sqlite3** before the subcommand and verify the expected records using a command or SQLite query against that test DB. Do not reuse your production bot token for a second worker.
 
-## 5. Upgrade and roll back
+## 6. Upgrade and roll back
 
 1. Back up, stop the bot during the change, and note the durable version location with **readlink -f ~/.local/share/nudge/app**.
 2. Run the new release's installer; it changes the app symlink, not the stored credentials or DB. Run **systemctl --user daemon-reload** and start the bot. Repeat the smoke test.
