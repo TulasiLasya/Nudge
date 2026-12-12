@@ -18,6 +18,9 @@ Nudge can independently read one known public source, the [FOSS United event tim
 
 If Gmail or Outlook is already connected and monitored under `NUDGE_WATCH_SOURCES`, add `NUDGE_DEADLINE_HINTS=1` and restart. A **new** highlighted email may include a “Possible email deadline” in the watch alert. The first successful source check is still baseline only. The date must be explicit, future and accompanied by a time and unambiguous timezone. The match is not a confirmation that the sender is authoritative or that you are eligible: open the original email to verify. If one of your first 50 local open tasks has exactly the same normalized title (three or more words), the alert points out that match without changing your task. The email snippet itself is not sent to Telegram; watch alerts still include the original email title, which may be private.
 
+## Calendar and local deadlines
+Use `/agenda` after connecting Google Calendar. For the events already in the primary-calendar preview, Nudge checks whether an upcoming open task deadline or active reminder falls inside a timed busy event. It identifies the overlap without moving anything, contacting any additional API, or calling Gemini. All-day, free, cancelled, and unparseable events are not considered busy. An event ending at a deadline does not count as overlapping. Results cover only the primary calendar and the bounded local records shown by this build.
+
 ## Boundaries
 
 - The discovery adapter contacts only the configured official Atom URL, not event links, tracking URLs, images, or external applicant pages. For external events the preview links back to the official timeline. Source responses are size-capped; the HTTPS connection uses pinned public DNS resolution with TLS verification, disallows redirects and sends no credentials. The latest successful Atom response is reused for five minutes in memory and its dates are checked again on every read.

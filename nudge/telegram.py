@@ -222,7 +222,8 @@ class Telegram:
             cards=self.alerts.opportunity_cards()[:5]
             reply="\n\n".join(msg for _,msg in cards) or "No matching upcoming opportunities."
             if self.alerts.feed.errors:
-                reply+="\nOne or more configured sources could not be checked."
+                warning="One or more configured sources could not be checked."
+                reply=reply+"\n"+warning if cards else warning+" Upcoming opportunities could not be verified."
             return self.texts(reply)
         if verb in {"/edit_memory","/clear_history"}:
             value=verb.replace("_","-")+(" "+arg if arg else "")

@@ -167,7 +167,7 @@ class OpportunityFeed:
                     found = self._discover(now)
                 else:
                     found = [self._item(raw, feed, now) for raw in self._get(feed)[:100]]
-            except (OSError, ValueError, RecursionError, FeedError):
+            except (OSError, ValueError, RecursionError, FeedError, http.client.HTTPException):
                 errors += 1
                 continue
             for item in found:
