@@ -122,7 +122,7 @@ def task_match(tasks, title, detail):
         return None
     return ranked[0][2]
 
-def report(store, connectors, selected=()):
+def report(store, connectors, selected=(), *, memory=False):
     """Read the selected source slices and the current owner's open tasks; no writes."""
     tasks = [r for r in store.actions("task", limit=MAX_TASKS) if r["status"] == "open"]
     now = store.clock()
@@ -140,6 +140,19 @@ def report(store, connectors, selected=()):
         parts.append("App connectors are unavailable. See CONNECTORS.md for setup.")
         return "\n".join(parts)
     missing, cards, seen = [], [], set()
+    day=datetime.fromtimestamp(now,store.tz).date()
+    memory_keys=set()
+    if memory:
+        # No fuzzy memory inference: require a unique, exact normalized title
+        # from an explicitly saved memory, and never include its contents.
+        by_key={}
+        for record in store.memories(limit=50):
+            if record.get("source") not in {"manual","explicit"}:
+                continue
+            matching=frozenset(terms(plain(record["text"],180)))
+            if len(matching)>=3:
+                by_key[matching]=by_key.get(matching,0)+1
+        memory_keys={key for key,count in by_key.items() if count==1}
     for source in selected:
         try:
             rows = connectors.fetch(source)
@@ -155,24 +168,30 @@ def report(store, connectors, selected=()):
             hint, can_hint = (deadline_hint(title, detail) if source in {"gmail","outlook","drive"}
                               else (None, True))
             related = task_match(tasks, title, detail)
-            if not hint and not related and not row.get("highlight"):
+            memory_match=frozenset(terms(plain(title,180))) in memory_keys
+            if not hint and not related and not memory_match and not row.get("highlight"):
                 continue
             # Inbound timestamps are not due dates. Never infer a calendar deadline from
             # event start or a mailbox deadline from a message receipt timestamp.
             flags = []
             if hint:
-                flags.append("Date stated near deadline wording: " + hint.isoformat() + " (verify)")
+                if hint < day:
+                    flags.append("Past date mentioned near deadline wording: "+hint.isoformat()+" (verify)")
+                else:
+                    flags.append("Date stated near deadline wording: " + hint.isoformat() + " (verify)")
             elif source in {"gmail","outlook","drive"}:
                 flags.append("No clear deadline in this preview" if can_hint else
                              "Date may be changed or uncertain; open the original")
             if related:
                 flags.append(f'Possible match: local task #{related["id"]} {plain(related["title"], 100)}')
+            if memory_match:
+                flags.append("Title matches a local saved memory. Use /memories to review it privately.")
             if row.get("highlight") and not hint:
                 flags.append("Flagged by the source preview")
             url = provider_link(source, row.get("url"))
             flags.append(url if url else f'Open the original in {LABELS[source]}')
             card = f'\n{LABELS[source]} · {plain(title, 135) or "(untitled)"}\n' + "\n".join(flags)
-            key = (hint is None, hint or date.max, related is None)
+            key = (0 if hint and hint>=day else 1 if hint is None else 2, hint or date.max, related is None)
             cards.append((key, card))
     cards.sort(key=lambda pair: pair[0])
     parts.extend(card for _, card in cards[:MAX_CARDS])
@@ -180,5 +199,5 @@ def report(store, connectors, selected=()):
         parts.append("No clear date hints, task matches or provider highlights in available previews.")
     if missing:
         parts.append("Could not check: " + ", ".join(missing) + ". Try /source NAME for setup.")
-    parts.append("This is a bounded preview. Verify dates in the originals; no tasks or reminders were changed.")
+    parts.append("Verify dates in the originals. To set your own reminder after checking, use /remind. Nothing was changed.")
     return "\n".join(parts)

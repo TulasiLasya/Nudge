@@ -216,10 +216,14 @@ class Telegram:
         if verb in {"/review", "/deadlines"}:
             from .review import report, source_args
             try:
-                sources = source_args(arg)
+                args=arg.split()
+                memory="--memory" in args
+                if memory:
+                    args.remove("--memory")
+                sources=source_args(" ".join(args))
             except ValueError as error:
                 return self.texts(str(error))
-            return self.texts(report(self.store, self.connectors, sources))
+            return self.texts(report(self.store, self.connectors, sources, memory=memory))
         if verb=="/source":
             from .connectors import ConnectorError, render
             if not self.connectors or arg not in {"gmail","outlook","github","calendar","drive"}:

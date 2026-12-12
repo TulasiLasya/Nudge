@@ -132,3 +132,17 @@ class Hints(unittest.TestCase):
         self.assertFalse(provider_link("gmail","https://github.com/frappe/frappe-ui/pull/5"))
         self.assertFalse(provider_link("github","https://github.com/login?next=elsewhere"))
         self.assertFalse(provider_link("calendar","https://calendar.google.com:9999/calendar/event"))
+
+class ReviewMemoryTests(unittest.TestCase):
+    setUp = ReviewTests.setUp
+    result = ReviewTests.result
+
+    def test_explicitly_requested_local_match_without_note_in_response(self):
+        text="Graph Complexity Research Circle"
+        self.store.memory_save(text)
+        self.connector.data["gmail"]=[item("read","Graph Complexity Research Circle","Unread private series")]
+        self.assertNotIn("local saved memory",self.result("/review gmail"))
+        answer=self.result("/review gmail --memory")
+        self.assertIn("matches a local saved memory",answer)
+        self.assertNotIn("Unread private series",answer)
+        self.assertEqual(self.connector.calls,["gmail","gmail"])

@@ -1,6 +1,6 @@
 # Proactive discovery pilot
 
-Nudge can independently check three fixed public organizer sources without a JSON manifest, a provider account or a model call:
+Nudge can independently check five fixed public organizer sources without a JSON manifest, a provider account or a model call:
 
 | Source name | What Nudge can read |
 | --- | --- |
@@ -8,18 +8,18 @@ Nudge can independently check three fixed public organizer sources without a JSO
 | `gsoc` | [Google Summer of Code's official timeline](https://developers.google.com/open-source/gsoc/timeline) for the dated **contributor** application window. Generic descriptions and organization milestones do not count. GSoC is an online mentorship program, not an internship. [Official eligibility and FAQ](https://developers.google.com/open-source/gsoc/faq#eligibility). |
 | `atcoder` | [AtCoder's upcoming contests](https://atcoder.jp/contests/) for scheduled contest starts. Start time is not a registration deadline; no background alerts are sent for those starts. |
 
-These are opt-in checks, not an open-web search or a comprehensive feed for jobs, scholarships, research or hackathons.
+These are opt-in checks, not an open-web search or a comprehensive feed for jobs, scholarships, or hackathons.
 
 ## Try it
 
 1. In your private Nudge environment file, set the following. Leave background alerts off for the first preview. This works with `NUDGE_MODE=offline`: no Gemini key or model calls are needed.
    ```dotenv
-   NUDGE_DISCOVERY_SOURCES=foss,gsoc,atcoder
+   NUDGE_DISCOVERY_SOURCES=foss,gsoc,atcoder,cmi,icts
    NUDGE_OPPORTUNITY_TOPICS=Kerala,Chennai,hackathon,GSOC,DSA
    NUDGE_WATCH_OPPORTUNITIES=0
    ```
 2. Restart the existing bot normally. In your private bot chat, send `/opportunities`. Expect up to five matching cards. A discovered event shows the start in your Nudge timezone and either an explicitly labelled deadline or “No explicit registration deadline found.” If there are no matches, clear the topics filter and retry. If a source cannot be reached, the bot reports a partial/source failure rather than misreporting it as no events.
-3. If previews are useful, set `NUDGE_WATCH_OPPORTUNITIES=1` and restart. Existing quiet hours and a maximum of three newly queued alerts per scan still apply. Discovery events without a future, explicit, unambiguous deadline stay in manual previews and do not send alerts. Existing trusted JSON manifests continue to work.
+3. If previews are useful, set `NUDGE_WATCH_OPPORTUNITIES=1` and restart. Quiet hours still apply. Use the smart-alert mode described in SMART-BRIEFINGS.md for bounded urgent pushes and a digest; classic mode keeps the earlier cap of three per scan. Discovery events without a future, explicit, unambiguous deadline stay in manual previews and do not send alerts. Existing trusted JSON manifests continue to work.
 4. To stop, clear `NUDGE_DISCOVERY_SOURCES` and set `NUDGE_DISCOVERY_FOSS=0` and `NUDGE_WATCH_OPPORTUNITIES=0`. The older FOSS flag remains supported. Existing manifest configuration, if any, is separate. The topics setting applies to both manifests and official discovery, as a case-insensitive OR of up to 12 comma-separated whole-word phrases. Discovery matches titles, locations from the feed, and categories; manifests match titles and categories.
 
 ## Personalize in Telegram
