@@ -33,3 +33,34 @@ class WorkerLocks(unittest.TestCase):
                     "TELEGRAM_BOT_TOKEN":"fixture-token"}), patch("nudge.telegram.build") as build:
                 self.assertEqual(main([]),78)
                 build.assert_not_called()
+
+    def test_live_worker_loop_can_recover_from_a_simulated_network_outage(self):
+        from nudge.agent import Agent
+        from nudge.health import Heartbeat
+        from nudge.store import Store
+        from nudge.telegram import Telegram
+        from nudge.telegram_api import BotError
+
+        class Fake:
+            def __init__(self):
+                self.polls=0
+            def request(self,method,*args,**kwargs):
+                if method!="getUpdates":
+                    return True
+                self.polls+=1
+                if self.polls==1:
+                    raise BotError()
+                bot.stop.set()
+                return []
+
+        with tempfile.TemporaryDirectory() as folder:
+            database=Store(Path(folder)/"db")
+            fake=Fake()
+            bot=Telegram(database,Agent(database),fake,12345)
+            heartbeat=Heartbeat(Path(folder)/"health.json",database.clock)
+            bot.health=heartbeat
+            with patch.object(bot.stop,"wait",return_value=False) as wait:
+                bot.run()
+            self.assertEqual(fake.polls,2)
+            wait.assert_called_once_with(1)
+            self.assertIsNotNone(heartbeat.last_ok)
