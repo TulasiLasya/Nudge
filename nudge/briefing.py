@@ -58,7 +58,8 @@ def scan_smart(bot, candidates):
                 if ident in seen:
                     continue
                 if bot.state.enqueue("opportunity:"+ident,"sendMessage",
-                        {"chat_id":bot.owner_id,"text":"Deadline within 48 hours\n"+text[:1600]},db):
+                        {"chat_id":bot.owner_id,"text":"Deadline within 48 hours\n"+text[:1600],
+                         "_nudge_expires_epoch":due},db):
                     bot.state.put("opportunity-urgent-day",day,db)
                     break
         digest=[]

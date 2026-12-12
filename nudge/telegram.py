@@ -326,7 +326,12 @@ class Telegram:
             if row is None:
                 break
             try:
-                self.api.request(row["method"],json.loads(row["payload"]),upload=row["blob"])
+                payload=json.loads(row["payload"])
+                expires=payload.pop("_nudge_expires_epoch",None)
+                if expires is not None and expires<=self.store.clock():
+                    self.state.settle(row,"expired")
+                    continue
+                self.api.request(row["method"],payload,upload=row["blob"])
             except BotError as error:
                 if error.status==429 and row["attempt"] < 6:
                     pause = error.retry_after or 30

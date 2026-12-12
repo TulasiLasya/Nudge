@@ -101,7 +101,9 @@ class State:
         with self.s.db() as db:
             db.execute("DELETE FROM tg_inbox WHERE ns=? AND created<? AND status IN ('done','interrupted')",
                        (self.ns,cutoff))
-            # Keep alert and briefing dedupe keys; purge completed per-update response keys.
+            db.execute("DELETE FROM tg_outbox WHERE ns=? AND created<? "
+                       "AND status='expired' AND key LIKE 'opportunity:%'", (self.ns,cutoff))
+            # Keep other alert and briefing dedupe keys; purge completed per-update response keys.
             db.execute("DELETE FROM tg_outbox WHERE ns=? AND created<? "
                        "AND status='sent' AND key LIKE 'update:%'", (self.ns,cutoff))
 

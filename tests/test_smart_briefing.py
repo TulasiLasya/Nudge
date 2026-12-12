@@ -78,3 +78,11 @@ class SmartBriefingTest(unittest.TestCase):
         self.tg.alerts.scan("opportunities")
         self.tg.deliver()
         self.assertEqual(self.texts(),[])
+
+    def test_smart_urgent_delivery_drops_after_deadline(self):
+        self.rows=[self.candidate("d","No stale alert",0.1)]
+        self.tg.alerts.scan("opportunities")
+        self.now+=DAY
+        self.tg=self.restart()
+        self.tg.deliver()
+        self.assertEqual(self.texts(),[])
