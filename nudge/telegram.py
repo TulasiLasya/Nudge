@@ -218,10 +218,12 @@ class Telegram:
                 return self.texts(str(error))
         if verb=="/opportunities":
             if not self.alerts or not self.alerts.feed.feeds:
-                return self.texts("No trusted feeds configured. See docs/TELEGRAM-HOSTING.md.")
+                return self.texts("No trusted feeds configured. See docs/PROACTIVE-DISCOVERY.md.")
             cards=self.alerts.opportunity_cards()[:5]
-            return self.texts("\n\n".join(msg for _,msg in cards) or
-                              "No verified-format upcoming deadlines in configured feeds.")
+            reply="\n\n".join(msg for _,msg in cards) or "No matching upcoming opportunities."
+            if self.alerts.feed.errors:
+                reply+="\nOne or more configured sources could not be checked."
+            return self.texts(reply)
         if verb in {"/edit_memory","/clear_history"}:
             value=verb.replace("_","-")+(" "+arg if arg else "")
         # Keep the Phase 1 logical owner and existing data, not a fresh Telegram-only identity.
@@ -397,7 +399,8 @@ def build(conf, db=None):
     if not re.fullmatch(r"\d{2,4}",raw) or not 15<=int(raw)<=1440:
         raise ValueError("NUDGE_WATCH_MINUTES must be 15 to 1440.")
     feed=OpportunityFeed.from_config(conf)
-    bot.alerts=Alerts(bot,bot.connectors,feed,selected(conf["NUDGE_WATCH_SOURCES"]),int(raw)*60)
+    bot.alerts=Alerts(bot,bot.connectors,feed,selected(conf["NUDGE_WATCH_SOURCES"]),int(raw)*60,
+                      deadline_hints=boolean(conf,"NUDGE_DEADLINE_HINTS"))
     bot.watch_opportunities=boolean(conf,"NUDGE_WATCH_OPPORTUNITIES")
     if boolean(conf,"NUDGE_TELEGRAM_MEDIA"):
         if provider is None:

@@ -6,10 +6,13 @@ import json
 import re
 import socket
 import ssl
+import threading
+import time
 from datetime import datetime, timezone
 from urllib.parse import urlsplit, urlunsplit
 from urllib.request import HTTPSHandler, ProxyHandler, Request, build_opener
 
+from .discovery import FOSS_EVENTS, has_phrase, key, parse_foss_atom, phrases
 from .gemini import NoRedirect
 
 CATEGORIES = frozenset({"internship", "hackathon", "open-source", "scholarship"})
@@ -70,10 +73,17 @@ def csv(value):
     return tuple(x.strip() for x in value.split(",") if x.strip())
 
 class OpportunityFeed:
-    def __init__(self, feeds=(), *, app_hosts=(), opener=None, check_host=None):
+    def __init__(self, feeds=(), *, app_hosts=(), opener=None, check_host=None,
+                 discovery=False, topics=()):
         self.feeds = tuple(dict.fromkeys(endpoint(f)[0] for f in feeds))
         if len(self.feeds) > MAX_FEEDS:
             raise ValueError(f"Configure no more than {MAX_FEEDS} opportunity feeds.")
+        if discovery and FOSS_EVENTS not in self.feeds:
+            self.feeds += (FOSS_EVENTS,)
+        self.discovery = discovery
+        self.topics = phrases(topics)
+        self._cache_lock = threading.Lock()
+        self._cache = None
         self.allowed = {endpoint(f)[1] for f in self.feeds}
         self.allowed.update(endpoint("https://" + h)[1] for h in app_hosts)
         self.opener = opener or build_opener(ProxyHandler({}), PublicHTTPS(), NoRedirect())
@@ -82,25 +92,44 @@ class OpportunityFeed:
 
     @classmethod
     def from_config(cls, config, opener=None, check_host=None):
+        discovery = config.get("NUDGE_DISCOVERY_FOSS", "0")
+        if discovery not in {"0", "1"}:
+            raise ValueError("NUDGE_DISCOVERY_FOSS must be 0 or 1.")
         return cls(csv(config.get("NUDGE_OPPORTUNITY_FEEDS", "")),
+                   discovery=discovery == "1",
+                   topics=csv(config.get("NUDGE_OPPORTUNITY_TOPICS", "")),
                    app_hosts=csv(config.get("NUDGE_OPPORTUNITY_HOSTS", "")),
                    opener=opener, check_host=check_host)
 
-    def _get(self, url):
+    def _download(self, url, accept):
         host = endpoint(url)[1]
         if self.check_host is not None and not self.check_host(host):
             raise FeedError("Feed did not resolve to a public endpoint.")
-        request = Request(url, headers={"Accept": "application/json", "User-Agent": "Nudge-OpportunityFeed/1"})
+        request = Request(url, headers={"Accept": accept, "User-Agent": "Nudge-OpportunityFeed/1"})
         with self.opener.open(request, timeout=6) as response:
             if response.geturl() != url:
                 raise FeedError("Redirected opportunity feed.")
             raw = response.read(MAX_BYTES + 1)
         if len(raw) > MAX_BYTES:
             raise FeedError("Opportunity feed exceeded the size cap.")
-        value = json.loads(raw)
+        return raw
+
+    def _get(self, url):
+        value = json.loads(self._download(url, "application/json"))
         if not isinstance(value, dict) or not isinstance(value.get("items"), list):
             raise FeedError("Opportunity feed had an invalid shape.")
         return value["items"]
+
+    def _discover(self, now):
+        # Telegram on-demand previews and its scheduler can overlap. Reuse a
+        # successful public response for five minutes; re-evaluate dates on every read.
+        with self._cache_lock:
+            if self._cache and time.monotonic() < self._cache[0]:
+                return parse_foss_atom(self._cache[1], endpoint, now)
+            raw = self._download(FOSS_EVENTS, "application/atom+xml")
+            result = parse_foss_atom(raw, endpoint, now)
+            self._cache = (time.monotonic() + 300, raw)
+            return result
 
     def _item(self, raw, source, now):
         if not isinstance(raw, dict):
@@ -131,15 +160,24 @@ class OpportunityFeed:
         if now.tzinfo is None:
             raise ValueError("Use a timezone-aware datetime.")
         results = {}
-        self.errors = 0
+        errors = 0
         for feed in self.feeds:
             try:
-                items = self._get(feed)
+                if self.discovery and feed == FOSS_EVENTS:
+                    found = self._discover(now)
+                else:
+                    found = [self._item(raw, feed, now) for raw in self._get(feed)[:100]]
             except (OSError, ValueError, RecursionError, FeedError):
-                self.errors += 1
+                errors += 1
                 continue
-            for raw in items[:100]:
-                item = self._item(raw, feed, now)
-                if item is not None:
-                    results.setdefault(item["id"], item)
-        return sorted(results.values(), key=lambda item: (item["deadline"], item["id"]))[:10]
+            for item in found:
+                if item is None:
+                    continue
+                if self.topics:
+                    words = key(item.get("search", f'{item["title"]} {item["category"]}'))
+                    if not any(has_phrase(topic, words) for topic in self.topics):
+                        continue
+                results.setdefault(item["id"], item)
+        self.errors = errors
+        return sorted(results.values(), key=lambda item: (
+            not item["deadline"], item["deadline"] or item["starts"], item["id"]))[:10]

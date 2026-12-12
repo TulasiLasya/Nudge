@@ -1,0 +1,25 @@
+# Proactive discovery pilot
+
+Nudge can independently read one known public source, the [FOSS United event timeline](https://fossunited.org/events/timeline). It does not need a JSON manifest for these listings. FOSS United [documents the feed](https://docs.fossunited.org/changelog/); the official feed URL is [its Atom endpoint](https://fossunited.org/events/timeline/rss.xml). This is an opt-in source for Indian open-source events, not a search of all internships, scholarships or hackathons.
+
+## Try it
+
+1. In your private Nudge environment file, set the following. Leave background alerts off for the first preview. This works with `NUDGE_MODE=offline`: no Gemini key or model calls are needed.
+   ```dotenv
+   NUDGE_DISCOVERY_FOSS=1
+   NUDGE_OPPORTUNITY_TOPICS=Kerala,Chennai,hackathon
+   NUDGE_WATCH_OPPORTUNITIES=0
+   ```
+2. Restart the existing bot normally. In your private bot chat, send `/opportunities`. Expect up to five matching cards. A discovered event shows the start in your Nudge timezone and either an explicitly labelled deadline or “No explicit registration deadline found.” If there are no matches, clear the topics filter and retry. If a source cannot be reached, the bot reports a partial/source failure rather than misreporting it as no events.
+3. If previews are useful, set `NUDGE_WATCH_OPPORTUNITIES=1` and restart. Existing quiet hours and a maximum of three newly queued alerts per scan still apply. Discovery events without a future, explicit, unambiguous deadline stay in manual previews and do not send alerts. Existing trusted JSON manifests continue to work.
+4. To stop, set both flags to 0. Existing manifest configuration, if any, is separate. The topics setting applies to both manifests and official discovery, as a case-insensitive OR of up to 12 comma-separated whole-word phrases. Discovery matches titles, locations from the feed, and categories; manifests match titles and categories.
+
+## Optional email deadline hints
+
+If Gmail or Outlook is already connected and monitored under `NUDGE_WATCH_SOURCES`, add `NUDGE_DEADLINE_HINTS=1` and restart. A **new** highlighted email may include a “Possible email deadline” in the watch alert. The first successful source check is still baseline only. The date must be explicit, future and accompanied by a time and unambiguous timezone. The match is not a confirmation that the sender is authoritative or that you are eligible: open the original email to verify. If one of your first 50 local open tasks has exactly the same normalized title (three or more words), the alert points out that match without changing your task. The email snippet itself is not sent to Telegram; watch alerts still include the original email title, which may be private.
+
+## Boundaries
+
+- The discovery adapter contacts only the configured official Atom URL, not event links, tracking URLs, images, or external applicant pages. For external events the preview links back to the official timeline. Source responses are size-capped; the HTTPS connection uses pinned public DNS resolution with TLS verification, disallows redirects and sends no credentials. The latest successful Atom response is reused for five minutes in memory and its dates are checked again on every read.
+- Deadline extraction recognizes clearly labelled application, registration or submission deadlines using ISO timestamps with UTC offset or an English month the parser recognizes, a 24-hour or AM/PM time and a timezone. IST is accepted only for this Indian public feed (not in email). Dates without time and zone, relative phrases, tentative dates, expired and conflicting dates are not promoted. The feed's publication timestamp represents an event start for this adapter, never a registration deadline.
+- There is no page crawl, automated application, eligibility check, calendar write or model reasoning. Alerts correlate matching email titles with local tasks only; arbitrary cross-application inference and broad web discovery remain future work. Feed and email deadlines may change between checks; always confirm with the organizer.
