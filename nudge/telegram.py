@@ -1,5 +1,6 @@
 """Nudge's private single-owner Telegram runtime (long polling by default)."""
 import argparse
+from contextlib import nullcontext
 import hashlib
 import json
 import logging
@@ -20,7 +21,7 @@ from .briefing import MODE, digest_rows, known_deadlines, note_digest
 from .agent import Agent, ChatLimits
 from .gemini import Gemini, ProviderError
 from .health import Heartbeat
-from .locking import single_worker
+from .locking import DuplicateWorker, single_bot, single_worker
 from .usage import Usage
 from .store import Store
 from .task_edit import valid_callback as valid_task_edit_callback, start as start_task_edit, choose as choose_task_edit, text_reply as task_edit_reply
@@ -613,43 +614,50 @@ def main(argv=None):
     os.umask(0o077)
     try:
         conf=config()
-        if args.identify:
-            identify(BotAPI(conf["TELEGRAM_BOT_TOKEN"]))
-            return 0
-        if args.register_webhook or args.clear_webhook:
-            api=BotAPI(conf["TELEGRAM_BOT_TOKEN"])
-            if args.clear_webhook:
-                api.request("deleteWebhook",{"drop_pending_updates":False})
-                print("Webhook removed; pending updates kept.")
-            else:
-                from .webhook import PATH, validate_secret
-                u=urlsplit(args.register_webhook)
-                if u.scheme!="https" or not u.hostname or u.username or u.password or u.query or u.fragment or u.path!=PATH:
-                    raise ValueError("Use your deployed HTTPS URL ending in /nudge-telegram.")
-                api.request("setWebhook",{"url":args.register_webhook,
-                     "secret_token":validate_secret(conf["TELEGRAM_WEBHOOK_SECRET"]),
-                     "max_connections":1,"allowed_updates":UPDATES})
-                print("Webhook registered.")
-            return 0
-        bot=build(conf,args.db)
-        signal.signal(signal.SIGTERM,lambda *_: bot.stop.set())
-        signal.signal(signal.SIGINT,lambda *_: bot.stop.set())
-        with single_worker(bot.store.path):
-            if args.webhook:
-                from .webhook import run_webhook
-                port=int(conf["TELEGRAM_WEBHOOK_PORT"])
-                if not 1024<=port<=65535:
-                    raise ValueError("Use a loopback port from 1024 to 65535.")
-                run_webhook(bot,conf["TELEGRAM_WEBHOOK_SECRET"],port)
-            else:
-                bot.run()
+        token=conf.get("TELEGRAM_BOT_TOKEN","")
+        # Validate as part of each real entry point. An empty config still
+        # receives the existing friendly validation error from build().
+        with single_bot(token) if token else nullcontext():
+            if args.identify:
+                identify(BotAPI(conf["TELEGRAM_BOT_TOKEN"]))
+                return 0
+            if args.register_webhook or args.clear_webhook:
+                api=BotAPI(conf["TELEGRAM_BOT_TOKEN"])
+                if args.clear_webhook:
+                    api.request("deleteWebhook",{"drop_pending_updates":False})
+                    print("Webhook removed; pending updates kept.")
+                else:
+                    from .webhook import PATH, validate_secret
+                    u=urlsplit(args.register_webhook)
+                    if u.scheme!="https" or not u.hostname or u.username or u.password or u.query or u.fragment or u.path!=PATH:
+                        raise ValueError("Use your deployed HTTPS URL ending in /nudge-telegram.")
+                    api.request("setWebhook",{"url":args.register_webhook,
+                         "secret_token":validate_secret(conf["TELEGRAM_WEBHOOK_SECRET"]),
+                         "max_connections":1,"allowed_updates":UPDATES})
+                    print("Webhook registered.")
+                return 0
+            bot=build(conf,args.db)
+            signal.signal(signal.SIGTERM,lambda *_: bot.stop.set())
+            signal.signal(signal.SIGINT,lambda *_: bot.stop.set())
+            with single_worker(bot.store.path):
+                if args.webhook:
+                    from .webhook import run_webhook
+                    port=int(conf["TELEGRAM_WEBHOOK_PORT"])
+                    if not 1024<=port<=65535:
+                        raise ValueError("Use a loopback port from 1024 to 65535.")
+                    run_webhook(bot,conf["TELEGRAM_WEBHOOK_SECRET"],port)
+                else:
+                    bot.run()
     except KeyboardInterrupt:
         return 0
     except BotError as exc:
         LOG.error("%s. %s", exc,
                   "Stop the other poller or remove the webhook before polling." if exc.status==409
                   else "Check the bot token and network; no credentials were printed.")
-        return 1
+        return 78 if exc.status in {401,403,404,409} else 1
+    except DuplicateWorker as exc:
+        LOG.error("%s",exc)
+        return 78
     except ValueError as exc:
         LOG.error("%s",exc)
         return 1
