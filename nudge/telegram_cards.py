@@ -6,7 +6,7 @@ from .profile import IDENT, Profile
 
 RECORD_ID = r"[1-9][0-9]{0,14}"
 CALLBACK = re.compile(r"v1:(?:p:[tr]:[1-5]|[tr]:[ve]:" + RECORD_ID +
-                      r"|o:[vsd]:[0-9a-f]{24}|m:r:[0-9a-f]{16}|m:v:1)\Z")
+                      r"|o:[vsd]:[0-9a-f]{24}|m:r:[0-9a-f]{16}|m:v:[1-5])\Z")
 PAGE_SIZE = 5
 MAX_ROWS = 25
 MESSAGE_LIMIT = 1800
@@ -188,8 +188,8 @@ def dispatch(bot, value):
             return reply(bot,"Email monitoring is off.")
         if action=="r":
             return reply(bot,bot.mail.remind(ident))
-        data=bot.mail.view()
-        return [("sendMessage",data,None)] if data else reply(bot,"No cached email summaries.")
+        data=bot.mail.view(ident)
+        return [("sendMessage",data,None)] if data else reply(bot,"No cached email summaries on this page.")
     return local_detail(bot,ACTIONS[kind],action,ident)
 
 
