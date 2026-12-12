@@ -35,15 +35,33 @@ class Alerts:
             due=r["deadline"]
             if require_deadline and not due:
                 continue
-            if r.get("official_listing"):
-                start=datetime.fromisoformat(r["starts"])
-                when=f'Starts: {self.bot.store.display(start.timestamp())}'
+            if r.get("official_listing") or r.get("publisher"):
+                publisher=r.get("publisher") or "FOSS United"
+                lines=[f'{r["title"]} [{r["category"]}]']
+                if r.get("starts"):
+                    start=datetime.fromisoformat(r["starts"])
+                    lines.append(f'{r.get("start_label","Starts")}: {self.bot.store.display(start.timestamp())}')
                 if due:
                     cutoff=self.bot.store.display(datetime.fromisoformat(due).timestamp())
-                    when+=f"\nListed deadline: {cutoff}. Confirm on the event page."
+                    lines.append(f"Listed deadline: {cutoff}. Confirm on the event page.")
+                elif r.get("deadline_date"):
+                    lines.append(f'Listed deadline date: {r["deadline_date"]}. No cutoff time published.')
                 else:
-                    when+="\nNo explicit registration deadline found."
-                text=f'{r["title"]} [{r["category"]}]\n{when}\nFOSS United listing: {r["evidence_url"]}'
+                    lines.append("No explicit registration deadline found.")
+                if r.get("mode"):
+                    lines.append("Location or format: "+r["mode"])
+                if r.get("eligibility"):
+                    lines.append("Eligibility: "+r["eligibility"])
+                if r.get("eligibility_url") and r["eligibility_url"]!=r["evidence_url"]:
+                    lines.append("Official eligibility: "+r["eligibility_url"])
+                if r.get("application_url"):
+                    lines.append("Official application: "+r["application_url"])
+                if r.get("participation_cost"):
+                    lines.append("Participation cost: "+r["participation_cost"])
+                elif publisher!="FOSS United":
+                    lines.append("Participation cost: not verified.")
+                lines.append(f'{publisher} listing: {r["evidence_url"]}')
+                text="\n".join(lines)
             else:
                 text=(f'{r["title"]} [{r["category"]}]\nDeadline: {due}\n'
                       f'Apply: {r["url"]}\nEvidence: {r["evidence_url"]}')

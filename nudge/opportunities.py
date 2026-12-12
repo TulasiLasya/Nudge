@@ -15,12 +15,15 @@ from urllib.request import HTTPSHandler, ProxyHandler, Request, build_opener
 from .discovery import FOSS_EVENTS, has_phrase, key, parse_foss_atom, phrases
 from .gemini import NoRedirect
 from .program_discovery import ATCODER_CONTESTS, GSOC_TIMELINE, parse_atcoder, parse_gsoc
+from .research_calls import CMI, ICTS, parse_cmi, parse_icts
 
-CATEGORIES = frozenset({"internship", "hackathon", "open-source", "scholarship", "contest"})
+CATEGORIES = frozenset({"internship", "hackathon", "open-source", "scholarship", "contest", "student research"})
 BUILT_INS = {
     "foss": (FOSS_EVENTS, "application/atom+xml", parse_foss_atom),
     "gsoc": (GSOC_TIMELINE, "text/html", parse_gsoc),
     "atcoder": (ATCODER_CONTESTS, "text/html", parse_atcoder),
+    "cmi": (CMI, "text/html", parse_cmi),
+    "icts": (ICTS, "text/html", parse_icts),
 }
 MAX_FEEDS = 3
 MAX_BYTES = 128 * 1024
@@ -86,7 +89,7 @@ class OpportunityFeed:
             raise ValueError(f"Configure no more than {MAX_FEEDS} opportunity feeds.")
         names = tuple(dict.fromkeys((("foss",) if discovery else ()) + tuple(sources)))
         if set(names) - BUILT_INS.keys():
-            raise ValueError("NUDGE_DISCOVERY_SOURCES accepts foss, gsoc, atcoder.")
+            raise ValueError("NUDGE_DISCOVERY_SOURCES accepts foss, gsoc, atcoder, cmi, icts.")
         self.sources = {BUILT_INS[name][0]: BUILT_INS[name][1:] for name in names}
         self.topics = phrases(topics)
         self._cache_lock = threading.Lock()
@@ -204,7 +207,7 @@ class OpportunityFeed:
                 results.setdefault(item["id"], item)
         self.errors = errors
         return sorted(results.values(), key=lambda item: (
-            not item["deadline"], item["deadline"] or item["starts"], item["id"]))[:10]
+            not item["deadline"], item["deadline"] or item.get("deadline_date") or item.get("starts") or "", item["id"]))[:25]
 
 
 def main(argv=None):
