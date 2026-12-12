@@ -161,10 +161,13 @@ class Telegram:
         if "conversation_choice" in body:
             return conversation.choose(self,body["conversation_choice"])
         if body.get("forwarded"):
+            conversation.pause(self)
             return self.texts("I won’t act on forwarded text. Tell me what you want to do with it.")
         if "card_action" in body:
+            conversation.pause(self)
             return telegram_cards.dispatch(self,body["card_action"])
         if any(k in body for k in ("voice","photo","document")):
+            conversation.pause(self)
             if self.media is None:
                 return self.texts("Attachment analysis is off. Send text or enable NUDGE_TELEGRAM_MEDIA.")
             return self.texts(self.media.interpret(body))
@@ -176,8 +179,10 @@ class Telegram:
             return self.texts("This version handles text. Use /help.")
         verb, _, arg = value.partition(" ")
         arg = arg.strip()
+        if verb.startswith("/"):
+            conversation.pause(self)
         if verb in {"/start","/menu"}:
-            return self.texts("Nudge is connected to this private chat. Try /task Read DAA or /help.", True)
+            return self.texts("Nudge is connected to this private chat. Try “I need to revise arrangements” or use /help.", True)
         if verb == "/help":
             return self.texts("Telegram: /briefing, /agenda, /briefing_time HH:MM|off, /quiet HH:MM HH:MM|off,\n"
                               "/memory_status, /source NAME, /review [APPS], /opportunities, /opportunity_topics, /opportunity_alerts, "
@@ -325,6 +330,14 @@ class Telegram:
         # Keep the Phase 1 logical owner and existing data, not a fresh Telegram-only identity.
         reply = self.agent.handle(self.store.owner,value).replace(
             "; terminal only)", "; Telegram while the bot is running)")
+        kind="task" if verb=="/task" else "reminder" if verb in {"/in","/remind"} else None
+        if kind and (match:=re.match(rf"{kind.title()} #([1-9][0-9]{{0,14}}) saved(?:[. ]|$)",reply)):
+            ident=int(match[1])
+            row=telegram_cards._get_local(self.store,kind,ident)
+            if row:
+                due=row["due"] if kind=="task" else row["next_due"]
+                recurrence=row["repeat"] if kind=="reminder" else "once"
+                return telegram_cards.saved(self,kind,ident,row["title"],due,repeat=recurrence)
         return self.texts(reply)
 
     def process(self):

@@ -8,6 +8,7 @@ from pathlib import Path
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from .__main__ import boolean, config
+from .agent import ChatLimits
 from .alerts import selected
 from .opportunities import OpportunityFeed
 from .gemini import Gemini
@@ -89,6 +90,7 @@ def check(home):
             record("timezone", lambda: ZoneInfo(conf["NUDGE_TIMEZONE"]))
             record("telegram_token_format", lambda: BotAPI(conf["TELEGRAM_BOT_TOKEN"]))
             record("telegram_owner_id_format", lambda: positive_id(conf["TELEGRAM_OWNER_ID"]))
+            record("gemini_chat_limits",lambda: ChatLimits.from_config(conf))
             record("mode", lambda: conf["NUDGE_MODE"] in {"offline", "gemini"})
             record("boolean_settings", lambda: all(
                 isinstance(boolean(conf, name), bool) for name in (

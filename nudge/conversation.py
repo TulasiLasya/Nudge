@@ -136,6 +136,10 @@ def _pause_text_confirmation(bot,pending):
         bot.state.put(PENDING,{**pending,"text_confirm":False})
 
 
+def pause(bot):
+    _pause_text_confirmation(bot,_pending(bot))
+
+
 def handle(bot,value):
     """Return Telegram replies for a recognized local phrase, else None."""
     if not isinstance(value,str) or not value or value.startswith("/"):
