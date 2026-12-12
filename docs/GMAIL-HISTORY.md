@@ -19,3 +19,5 @@ Each lookup fetches at most 12 metadata candidates and displays at most four per
 ## Live smoke test
 
 With your existing Gmail connection, first choose a non-sensitive older message with a distinctive subject. Search for it by keyword and date, tap **Open Email**, then repeat the same search and page without fetching again. Check that the watcher was not seeded by the search. Keep the watcher separately configured for new mail. If results are surprising, compare against Gmail directly; Gmail's API search can differ from the web UI.
+
+Natural requests also include “find and tell me what are my recent mails,” “what are my latest messages?”, and “check my inbox.” These route to Gmail before conversational AI. A request that explicitly names a different chat service is not treated as Gmail. Use “and which ones are unread?” or a supported date follow-up immediately after a search; paging uses the same cached results. Run `/gmail_status` or ask “Can you access my Gmail?” for an actual read-only profile check. It does not fetch messages, report your address, or imply that older cached results are still live.

@@ -170,3 +170,53 @@ class GmailHistoryTests(unittest.TestCase):
         self.transport.search_gmail.return_value=([self.email(0)],False)
         self.assertIn("Gmail history",self.send("Find Gmail about workshop")["text"])
         self.assertEqual(self.transport.search_gmail.call_count,2)
+
+    def test_realistic_recent_mail_variations_route_locally_before_gemini(self):
+        self.transport.search_gmail.return_value=([self.email(0,is_unread=True)],False)
+        for phrase in ("find and tell me what are my recent mails","what are my latest messages",
+                       "check my inbox","what's in my inbox","show me recent e-mails","recent mails"):
+            with self.subTest(phrase=phrase):
+                out=self.send(phrase)
+                self.assertIn("Gmail history",out["text"])
+                self.assertIn("Assignment",out["text"])
+        query=self.transport.search_gmail.call_args.args[0]
+        self.assertRegex(query,r"^after:[0-9]+ before:[0-9]+$")
+        self.transport.search_gmail.assert_called_once()
+        self.model.generate.assert_not_called()
+        self.assertTrue(self.bot.mail_history.has_verified_access())
+        follow=self.send("And which ones are unread?")
+        self.assertIn("Gmail history",follow["text"])
+        self.assertIn("is:unread",self.transport.search_gmail.call_args.args[0])
+
+    def test_connection_status_uses_provider_and_distinguishes_failure(self):
+        from nudge.connectors import ConnectorError
+        self.transport.check_gmail.return_value=True
+        out=self.send("Can you access my Gmail?")
+        self.assertIn("verified read-only",out["text"])
+        self.transport.search_gmail.assert_not_called()
+        self.transport.check_gmail.assert_called_once()
+        self.assertTrue(self.bot.mail_history.has_verified_access())
+        self.transport.check_gmail.side_effect=ConnectorError("Consent expired. Reconnect Gmail locally.")
+        out=self.send("/gmail_status")
+        self.assertIn("couldn’t verify",out["text"])
+        self.assertIn("Reconnect Gmail locally",out["text"])
+        self.assertFalse(self.bot.mail_history.has_verified_access())
+        self.model.generate.assert_not_called()
+
+    def test_gemini_cannot_deny_verified_connector_or_claim_own_read(self):
+        self.transport.check_gmail.return_value=True
+        self.send("/gmail_status")
+        for reply in ("I don't have email access.", "I checked your inbox already."):
+            self.model.generate.return_value={"candidates":[{"content":{"parts":[{"text":reply}]}}]}
+            out=self.send("Tell me more about what Nudge can do")
+            self.assertIn("Nudge can check Gmail",out["text"])
+            self.assertNotIn(reply,out["text"])
+            system=self.model.generate.call_args.args[0]["systemInstruction"]["parts"][0]["text"]
+            self.assertIn("recently responded successfully",system)
+        self.transport.search_gmail.assert_not_called()
+
+    def test_non_gmail_requests_are_not_silently_sent_to_gmail(self):
+        self.model.generate.return_value={"candidates":[{"content":{"parts":[{"text":"I can help with tasks."}]}}]}
+        self.assertIn("Outlook preview",self.send("Find recent Outlook emails")["text"])
+        self.assertIn("tasks",self.send("Show my latest messages on Slack")["text"])
+        self.transport.search_gmail.assert_not_called()

@@ -270,6 +270,20 @@ class Connectors:
         records = self._gmail_receipts(since, until, read) if source == "gmail" else self._outlook_receipts(since, until, read)
         return sorted(records, key=lambda row: (row["received_epoch"], row["id"]))
 
+    def check_gmail(self):
+        """Prove current authorization without retrieving or returning messages."""
+        try:
+            token=self.tokens("gmail")
+        except OAuthError as exc:
+            raise ConnectorError(str(exc)) from None
+        if not token:
+            raise ConnectorError("Gmail has not been authorized for this bot.")
+        info=self.get("gmail","/gmail/v1/users/me/profile",{"fields":"historyId"},token=token,timeout=8)
+        if (not isinstance(info,dict) or not isinstance(info.get("historyId"),str)
+                or not info["historyId"].isascii() or not info["historyId"].isdigit()):
+            raise ConnectorError("Gmail returned an unrecognized connection check.")
+        return True
+
     def search_gmail(self, query):
         """Search one bounded Gmail history page from a trusted local query parser.
 

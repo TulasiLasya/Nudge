@@ -38,7 +38,7 @@ COMMANDS = [
     ("start","Open the private menu"), ("tasks","List tasks"), ("reminders","List reminders"),
     ("memories","View saved memories"), ("memory_status","See what is local or shared"),
     ("briefing","Show a local briefing"), ("agenda","Show tasks and upcoming calendar items"),
-    ("mailsearch","Search historical Gmail messages"),
+    ("mailsearch","Search historical Gmail messages"), ("gmail_status","Verify read-only Gmail access"),
     ("email","Summarize recently monitored email"), ("email_settings","Adjust local email notifications"),
     ("email_status","Check monitored inboxes"),
     ("source","Preview a connected application"), ("review","Review open deadlines and selected apps"),
@@ -82,6 +82,11 @@ class Telegram:
         self.watch_opportunities = False
         self.mail = None
         self.mail_history = mail_history.History(self)
+        self.agent.service_context=lambda: (
+            "The app's Gmail read-only connector recently responded successfully."
+            if self.mail_history.has_verified_access() else
+            "The app supports read-only Gmail, but current authorization has not been verified.")
+
 
     def authorized(self, update):
         """Require the configured person in a private one-to-one chat, including callbacks."""
@@ -195,6 +200,14 @@ class Telegram:
             return self.texts("This version handles text. Use /help.")
         verb, _, arg = value.partition(" ")
         arg = arg.strip()
+        if verb=="/gmail_status" or mail_history.asks_connection(value):
+            conversation.pause(self)
+            return self.mail_history.connection()
+        if verb!="/mailsearch" and mail_history.requested(value) and re.search(r"\boutlook\b",value,re.I) \
+                and not re.search(r"\bgmail\b",value,re.I):
+            self.mail_history.pause()
+            conversation.pause(self)
+            return self.texts("Historical search currently covers Gmail. Use /source outlook for a current Outlook preview.")
         if verb=="/mailsearch" or mail_history.requested(value):
             conversation.pause(self)
             return self.mail_history.search(arg if verb=="/mailsearch" else value)

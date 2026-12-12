@@ -16,7 +16,15 @@ SINGLE_DATE = re.compile(rf"\b(since|after|before|on) ({DATE})\b",re.I)
 RELATIVE = re.compile(r"\b(?:(?:from|in|over|during|for) )?(today|yesterday|(?:last|this) (?:week|month)|(?:the )?(?:last|past) (?:[1-9][0-9]{0,2}) days)\b",re.I)
 SENDER = re.compile(r"\b(?:from|sent by)\s+(\"[^\"\n]+\"|[^,;]+?)(?=\s+(?:about|containing|with|during|between|since|after|before|unread)\b|[,.!?;]*$)",re.I)
 ADDRESS = re.compile(r"[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}\Z")
-NATURAL = re.compile(r"^(?:please )?(?:(?:find|search(?: for)?|show|list|summari[sz]e|look up)\b).*\b(?:emails?|gmail|mail|inbox)\b",re.I)
+MAIL_WORD = r"\b(?:e-?mails?|mails?|gmail|inbox)\b"
+MAIL_REQUEST = re.compile(r"^(?:please )?(?:find|search|show|list|summari[sz]e|look up|tell me|"
+                          r"what(?:['’]s| is| are)|any|do i have|can you|could you|check|read|"
+                          r"recent|latest|new|unread|my|gmail|inbox)\b",re.I)
+GENERIC_RECENT = re.compile(r"\b(?:recent|latest|new|unread)\s+(?:inbox\s+)?messages\b",re.I)
+OTHER_CHAT = re.compile(r"\b(?:telegram|whatsapp|slack|discord|sms|chat history)\b",re.I)
+SERVICE_STATUS = re.compile(r"^(?=.*\b(?:gmail|e-?mails?|mailbox|inbox)\b)(?=.*\b(?:connect(?:ed|ion)|access|working)\b)"
+                            r"(?:is|do|can|are|check|verify|status)\b.{0,140}$",re.I)
+
 QUOTED = re.compile(r'"[^"\r\n]*"')
 WEEKDAY = r"(?:mon(?:day)?|tue(?:sday)?|wed(?:nesday)?|thu(?:rsday)?|fri(?:day)?|sat(?:urday)?|sun(?:day)?)"
 MONTH = r"(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)"
@@ -73,8 +81,18 @@ class Criteria:
 
 
 def requested(text):
-    return (isinstance(text,str) and NATURAL.search(text) is not None and
-            not re.match(r"^(?:show|list|find) (?:my |the )?(?:tasks|reminders)\b",text,re.I))
+    if not isinstance(text,str) or not MAIL_REQUEST.search(text):
+        return False
+    if re.match(r"^(?:show|list|find) (?:my |the )?(?:tasks|reminders)\b",text,re.I):
+        return False
+    if OTHER_CHAT.search(text) and not re.search(r"\bgmail\b",text,re.I):
+        return False
+    return bool(re.search(MAIL_WORD,text,re.I) or GENERIC_RECENT.search(text))
+
+
+def asks_connection(text):
+    return isinstance(text,str) and bool(SERVICE_STATUS.search(text)) and not bool(
+        re.search(r"\b(?:find|list|summari[sz]e|recent|latest|unread|from|about|containing)\b",text,re.I))
 
 
 def valid_callback(value):
@@ -189,9 +207,10 @@ def parse(text,today):
     if about:
         term=about[1].strip(' "').strip()
     else:
-        term=prefix
+        term=re.sub(r"\bwhat['’]s\b","what is",prefix,flags=re.I)
         term=re.sub(r"\b(?:please|find|search|show|list|summarize|summarise|look up|my|for|me|old|previous|historical|"
-                    r"email|emails|gmail|mail|inbox|unread|received|messages?|in|from|and)\b"," ",term,flags=re.I)
+                    r"e-?mails?|mails?|gmail|inbox|unread|received|messages?|in|from|and|tell|what|are|is|"
+                    r"recent|latest|new|the|some|any|do|have|can|could|i|you|check|read|see|get)\b"," ",term,flags=re.I)
         if categories:
             term=re.sub(r"\b(?:"+CATEGORIES[categories[0]][0]+r")\b"," ",term,flags=re.I)
         term=" ".join(term.split())
@@ -225,6 +244,27 @@ class History:
         self.last=None
         self.last_page=1
         self.retry_at=0
+        self.observation=None
+
+    def has_verified_access(self):
+        observed=self.observation
+        if observed is not None:
+            return observed[0]=="ok" and self.bot.store.clock()-observed[1]<TTL
+        last=self.bot.state.get("mail-status:gmail",{})
+        return last.get("status")=="ok" and self.bot.store.clock()-last.get("at",0)<3600
+
+    def connection(self):
+        self.pause()
+        if self.bot.connectors is None:
+            return self.bot.texts("The Gmail connector isn’t configured for this bot.")
+        try:
+            if self.bot.connectors.check_gmail() is not True:
+                raise ConnectorError("The connector did not confirm access.")
+        except ConnectorError as exc:
+            self.observation=("unverified", self.bot.store.clock())
+            return self.bot.texts("I couldn’t verify Gmail access. "+str(exc))
+        self.observation=("ok", self.bot.store.clock())
+        return self.bot.texts("Gmail is connected. I verified read-only access without fetching any messages.")
 
     def pause(self):
         self.last=None
@@ -237,6 +277,11 @@ class History:
 
     def followup(self,text):
         normalized=" ".join(text.strip().casefold().rstrip(".?!").split())
+        normalized={
+            "and only unread":"only unread","what about unread ones":"only unread",
+            "what about the unread ones":"only unread","which ones are unread":"only unread",
+            "and which ones are unread":"only unread","show me more":"more results","next page":"more results",
+            "show more":"more results"}.get(normalized,normalized)
         review_dates=_date_refinement(normalized)
         if (not self.last or
             normalized not in {"only unread","just unread","include read emails","more results","show more emails"}
@@ -284,10 +329,13 @@ class History:
             try:
                 rows,partial=self.bot.connectors.search_gmail(query)
             except ConnectorRateLimit:
+                self.observation=("unverified",self.bot.store.clock())
                 self.retry_at=self.bot.store.clock()+60
                 return self.bot.texts("Gmail asked Nudge to slow down. Try a new search in a minute.")
             except ConnectorError as exc:
+                self.observation=("unverified",self.bot.store.clock())
                 return self.bot.texts("Gmail search couldn’t complete. "+str(exc))
+            self.observation=("ok",self.bot.store.clock())
             cards=[]
             start,end=criteria.bounds(self.bot.store.tz)
             now=self.bot.store.clock()

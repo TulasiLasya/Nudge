@@ -124,6 +124,7 @@ class Agent:
         self.share_context = share_context
         self.reply_format = reply_format
         self.allow_model_mutations = True
+        self.service_context = None
         self.context_limits = context_limits if context_limits is not None else ChatLimits()
 
     def handle(self, sender, value):
@@ -350,6 +351,9 @@ class Agent:
         )
         if not self.allow_model_mutations:
             system += " Do not claim to save or change anything. Ask the user to confirm in the app."
+        if self.service_context is not None:
+            system += (" " + self.service_context() + " The app handles mail requests locally. Do not claim "
+                       "you checked a mailbox or that no connector exists; use /gmail_status to check access.")
         if self.reply_format is not None:
             system += (" Write natural plain text, not Markdown headings or emphasis. "
                        "Keep code and literal syntax intact when requested.")
@@ -383,6 +387,13 @@ class Agent:
                     raise ProviderError("Gemini returned no usable answer.")
                 if not self.allow_model_mutations and _UNVERIFIED_CONFIRMATION.search(re.sub(r"[*_`]", "", reply)):
                     return "I haven’t changed any tasks or reminders. To edit a task, open /tasks and tap Edit task."
+                if self.service_context is not None and re.search(
+                        r"\b(?:no (?:gmail|e-?mail) access|no access to (?:gmail|e-?mails?)|"
+                        r"gmail (?:is not|isn['’]t) connected|(?:don['’]t|do not|can['’]t|cannot) "
+                        r"(?:have (?:gmail|e-?mail) access|(?:have access to|access|read|check) "
+                        r"(?:your |any )?(?:gmail|e-?mails?|inbox))|"
+                        r"(?:checked|searched|read) your (?:gmail|inbox|e-?mails?))\b",reply,re.I):
+                    return "Nudge can check Gmail through its read-only connector. Try /gmail_status, or ask to see your recent emails."
                 return (self.reply_format(reply) if self.reply_format else reply)[:_MAX_REPLY_CHARS]
             contents.append({**content, "role": "model"})  # Preserve Gemini thought signatures.
             responses = []
