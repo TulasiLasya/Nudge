@@ -37,7 +37,8 @@ COMMANDS = [
     ("start","Open the private menu"), ("tasks","List tasks"), ("reminders","List reminders"),
     ("memories","View saved memories"), ("memory_status","See what is local or shared"),
     ("briefing","Show a local briefing"), ("agenda","Show tasks and upcoming calendar items"),
-    ("email","Summarize recently monitored email"),
+    ("email","Summarize recently monitored email"), ("email_settings","Adjust local email notifications"),
+    ("email_status","Check monitored inboxes"),
     ("source","Preview a connected application"), ("review","Review open deadlines and selected apps"),
     ("opportunities","List upcoming dates from trusted feeds"),
     ("opportunity_topics","View or set topics for discovery"), ("help","Show commands"),
@@ -230,9 +231,13 @@ class Telegram:
             if self.media is None:
                 return self.texts("Voice is off. See the media setup guide.")
             return [("sendVoice",{"chat_id":self.owner_id},self.media.speak(arg))]
-        if verb in {"/email","/email_priority"}:
+        if verb in {"/email","/email_priority","/email_settings","/email_status"}:
             if self.mail is None:
                 return self.texts("Email monitoring is off. See docs/EMAIL-WATCH.md to configure Gmail or Outlook.")
+            if verb=="/email_settings":
+                return self.texts(self.mail.settings(arg))
+            if verb=="/email_status":
+                return self.texts(self.mail.status())
             if verb=="/email_priority":
                 return self.texts(self.mail.priority(arg))
             payload=self.mail.view(arg)

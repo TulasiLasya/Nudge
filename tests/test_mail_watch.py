@@ -165,3 +165,56 @@ class MailWatcherTests(unittest.TestCase):
         self.assertNotIn("Private synthetic subject",reminders[0]["title"])
         self.bot.deliver()
         self.assertIn("No duplicate added",self.messages()[-1]["text"])
+
+    def test_notification_mode_suppresses_pending_urgent_without_losing_digest(self):
+        self.bot.mail.scan("gmail")
+        self.mock.rows=[self.fixture("u1")]
+        self.now+=180
+        with patch("nudge.mail_triage.classify",side_effect=self.classification):
+            self.bot.mail.scan("gmail")
+        self.bot.state.receive([update("/email_settings mode digest",owner=999)],self.bot.authorized)
+        self.bot.process()
+        self.assertEqual(self.bot.mail.preferences()["mode"],"smart")
+        self.bot.state.receive([update("/email_settings mode digest",n=2)],self.bot.authorized)
+        self.bot.process()
+        self.bot.deliver()
+        self.assertNotIn("Time-sensitive email",str(self.messages()))
+        self.assertEqual(self.restart().preferences()["mode"],"digest")
+        self.bot.mail.digest()
+        self.bot.deliver()
+        self.assertIn("Email digest",self.messages()[-1]["text"])
+
+    def test_focus_changes_order_without_reprocessing_and_respects_digest_limit(self):
+        self.bot.mail.scan("gmail")
+        self.mock.rows=[self.fixture("ac"),self.fixture("career"),self.fixture("club")]
+        self.now+=180
+        def classed(source,row,now,profile):
+            card=self.classification(source,row,now,profile)
+            card.update(category={"ac":"academic","career":"career","club":"club"}[row["id"]],
+                        title={"ac":"Course announcement","career":"Interview update","club":"Club announcement"}[row["id"]])
+            return card
+        with patch("nudge.mail_triage.classify",side_effect=classed) as classifier:
+            self.bot.mail.scan("gmail")
+            self.bot.mail.settings("focus career")
+            self.bot.mail.settings("digest 1")
+            view=self.bot.mail.view()
+            self.assertLess(view["text"].index("Interview update"),view["text"].index("Course announcement"))
+            self.bot.mail.digest()
+            self.bot.deliver()
+            self.assertIn("Career or research",self.messages()[-1]["text"])
+            self.assertNotIn("Course announcement",self.messages()[-1]["text"])
+            self.assertEqual(classifier.call_count,3)
+
+    def test_status_does_not_expose_provider_errors_or_advance_after_failure(self):
+        from nudge.connectors import ConnectorError
+        self.assertIn("Waiting for first check",self.bot.mail.status())
+        self.bot.mail.scan("gmail")
+        self.assertIn("Started watching new messages",self.bot.mail.status())
+        cursor=self.bot.mail.cursor("gmail")
+        self.now+=180
+        with patch.object(self.mock,"fetch_mail_since",side_effect=ConnectorError("fixture-secret")):
+            self.bot.mail.scan("gmail")
+        self.assertEqual(self.bot.mail.cursor("gmail"),cursor)
+        status=self.bot.mail.status()
+        self.assertIn("Could not check",status)
+        self.assertNotIn("fixture-secret",status)

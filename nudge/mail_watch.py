@@ -1,6 +1,7 @@
 """Opt-in, read-only receipt monitoring with a bounded private summary cache."""
 import json
 import re
+import time
 from math import ceil
 from collections.abc import Mapping
 from hashlib import sha256
@@ -16,6 +17,8 @@ MAX_AGE = 7*DAY
 MAX_ROWS = 1800
 MAX_FEEDBACK = 100
 MAX_DIGEST = 5
+PREFS = "mail-notification-prefs-v1"
+MODES = ("smart","digest","off")
 KEY = re.compile(r"[0-9a-f]{16}\Z")
 # For unsolicited notices use a closed vocabulary, not a quoted email subject.
 LABELS = {"academic":"Academic", "career":"Career or research", "open-source":"Open source",
@@ -63,6 +66,69 @@ class MailWatch:
     def cursor(self, source, db=None):
         return self.state.get("mail-cursor:"+source,None,db)
 
+    def preferences(self, db=None):
+        raw=self.state.get(PREFS,{},db)
+        return {"mode":raw.get("mode","smart"),"focus":raw.get("focus",[]),
+                "digest_limit":raw.get("digest_limit",MAX_DIGEST)}
+
+    def settings(self, arg=""):
+        if arg:
+            verb,_,raw=arg.casefold().partition(" ")
+            raw=raw.strip()
+            if verb=="mode" and raw in MODES:
+                field,value="mode",raw
+            elif verb=="focus":
+                names=list(dict.fromkeys(raw.replace(","," ").split()))
+                categories=LABELS.keys()-{"promotion"}
+                if raw!="all" and (not names or set(names)-categories):
+                    raise ValueError("Use /email_settings focus all or academic, career, open-source, club, personal.")
+                field,value="focus",[] if raw=="all" else names
+            elif verb=="digest" and re.fullmatch(r"[1-5]",raw):
+                field,value="digest_limit",int(raw)
+            else:
+                raise ValueError("Use /email_settings mode smart|digest|off, focus CATEGORY[,CATEGORY], or digest 1–5.")
+            with self.s.db() as db:
+                db.execute("BEGIN IMMEDIATE")
+                prefs=self.preferences(db)
+                prefs[field]=value
+                if field=="mode" and value in {"digest","off"}:
+                    pattern="mail-%" if value=="off" else "mail-urgent:%"
+                    # Do not deliver already queued notices that no longer fit
+                    # this preference. In-flight sends cannot be recalled.
+                    db.execute("UPDATE tg_mail SET noticed=0 WHERE ns=? AND id IN "
+                               "(SELECT substr(key,13) FROM tg_outbox WHERE ns=? "
+                               "AND status='queued' AND key LIKE 'mail-urgent:%')",(self.state.ns,self.state.ns))
+                    db.execute("UPDATE tg_outbox SET status='expired',payload='{}',blob=NULL "
+                               "WHERE ns=? AND status='queued' AND key LIKE ?",(self.state.ns,pattern))
+                self.state.put(PREFS,prefs,db)
+        prefs=self.preferences()
+        mode={"smart":"urgent alerts and a digest","digest":"digest only","off":"no pushes; keep the local cache"}
+        focus=", ".join(prefs["focus"]) or "no category boost"
+        return (f'✉️ Email settings\nNotifications: {mode[prefs["mode"]]}\n'
+                f'Focus: {focus}\nDigest: up to {prefs["digest_limit"]} items\n\n'
+                'Use /email_settings mode smart|digest|off, focus CATEGORY, or digest 1–5.')
+
+    @staticmethod
+    def score(card, feedback, prefs):
+        return (card["score"]+(12 if feedback.get(card["sender_key"])=="high" else 0)
+                +(15 if card["category"] in prefs["focus"] else 0))
+
+    def status(self):
+        lines=["Email watch status · local"]
+        for source in self.sources:
+            record=self.state.get("mail-status:"+source,{})
+            at=record.get("at")
+            if at is None:
+                result="Waiting for first check."
+            else:
+                desc={"ready":"Started watching new messages","ok":"Last receipt check succeeded",
+                      "backlog":"Provider window incomplete; Nudge will retry",
+                      "retry":"Could not check; Nudge will retry. Try /source "+source+" for connection setup."}
+                result=self.s.display(at)+" · "+desc[record["status"]]
+            lines.append(SOURCES[source]+": "+result)
+        lines.append("No secrets or email contents are shown.")
+        return "\n".join(lines)
+
     def scan(self, source):
         from .connectors import MailWindowIncomplete
         if source not in self.sources:
@@ -75,7 +141,10 @@ class MailWatch:
         cursor=self.cursor(source)
         if cursor is None:
             # Begin at enable time, not with pre-existing unread mail.
-            self.state.put("mail-cursor:"+source,now)
+            with self.s.db() as db:
+                self.state.put("mail-cursor:"+source,now,db)
+                self.state.put("mail-floor:"+source,now,db)
+                self.state.put("mail-status:"+source,{"at":now,"status":"ready"},db)
             return
         head=now-LAG
         if head<=cursor:
@@ -89,15 +158,25 @@ class MailWatch:
         start=max(start,floor)
         if head<=start:
             return
-        end=min(head,start+6*3600)
+        cap_key="mail-window:"+source
+        target=self.state.get(cap_key,6*3600)
+        end=min(head,start+target)
+        if end<=cursor:
+            start=max(cursor,start)
+            end=min(head,start+target)
         lower=end
-        for _ in range(9):
+        started=time.monotonic()
+        for _ in range(5):
             try:
                 rows=self.bot.connectors.fetch_mail_since(source,start,lower)
                 break
             except MailWindowIncomplete:
                 # Retry a smaller window instead of silently skipping a page.
                 lower=start+(lower-start)/2
+                self.state.put(cap_key,max(1,lower-start))
+                self.state.put("mail-status:"+source,{"at":now,"status":"backlog"})
+                if time.monotonic()-started>=45:
+                    return
                 if lower<=max(cursor,start)+1:
                     # An overlap with a heavy burst must not stall a newer scan.
                     # Retry the same unprocessed range without the overlap.
@@ -106,6 +185,7 @@ class MailWatch:
                     start=max(cursor,start)
                     lower=end
             except ConnectorError:
+                self.state.put("mail-status:"+source,{"at":now,"status":"retry"})
                 return
         else:
             return
@@ -119,6 +199,8 @@ class MailWatch:
             urgent=self.state.get("mail-urgent-day",{},db)
             count=urgent.get("count",0) if urgent.get("day")==day else 0
             feedback=self.state.get("mail-feedback",{},db)
+            prefs=self.preferences(db)
+            fresh={}
             for row in rows:
                 ident=row.get("id") if isinstance(row,Mapping) else None
                 received=row.get("received_epoch") if isinstance(row,Mapping) else None
@@ -126,28 +208,40 @@ class MailWatch:
                     or not start<=received<lower):
                     continue
                 ident=sha256(f"{source}\n{ident}".encode()).hexdigest()[:16]
-                if db.execute("SELECT 1 FROM tg_mail WHERE ns=? AND id=?",(self.state.ns,ident)).fetchone():
-                    continue  # Never reclassify a previously observed message.
+                if ident in fresh or db.execute("SELECT 1 FROM tg_mail WHERE ns=? AND id=?",
+                                              (self.state.ns,ident)).fetchone():
+                    continue
                 card=_record(source,row,now,profile)
                 if card:
                     card={k:card.get(k) for k in ("title","category","priority","score","action","deadline","url","sender_key")}
-                noted=0
-                if (card and card["priority"]=="urgent" and not quiet and count<2
-                        and feedback.get(card["sender_key"])!="mute" and now-received<=2*3600
-                        and type(card["deadline"]) in {int,float} and now<card["deadline"]<=now+DAY):
-                    title="🔔 Time-sensitive email\n"+self.line(ident,source,card,quote=False)
-                    message={"chat_id":self.bot.owner_id,"text":title,
-                             "_nudge_expires_epoch":min(card["deadline"],now+2*3600)}
-                    buttons=self.buttons([(ident,source,card)])
-                    if buttons:
-                        message["reply_markup"]=buttons
-                    if self.state.enqueue("mail-urgent:"+ident,"sendMessage",message,db):
-                        noted=1
-                        count+=1
-                db.execute("INSERT OR IGNORE INTO tg_mail VALUES(?,?,?,?,?,?)",
-                           (self.state.ns,ident,source,received,json.dumps(card) if card else None,noted))
+                fresh[ident]=(received,card)
+            urgent_cards=[]
+            if prefs["mode"]=="smart" and not quiet and count<2:
+                for ident,(received,card) in fresh.items():
+                    if (card and card["priority"]=="urgent"
+                            and feedback.get(card["sender_key"])!="mute" and now-received<=2*3600
+                            and type(card["deadline"]) in {int,float} and now<card["deadline"]<=now+DAY):
+                        urgent_cards.append((-self.score(card,feedback,prefs),card["deadline"],ident,card))
+            noted=set()
+            for _,deadline,ident,card in sorted(urgent_cards,key=lambda item:item[:3]):
+                if count>=2:
+                    break
+                title="🔔 Time-sensitive email\n"+self.line(ident,source,card,quote=False)
+                message={"chat_id":self.bot.owner_id,"text":title,"_nudge_expires_epoch":min(deadline,now+2*3600)}
+                if buttons:=self.buttons([(ident,source,card)]):
+                    message["reply_markup"]=buttons
+                if self.state.enqueue("mail-urgent:"+ident,"sendMessage",message,db):
+                    noted.add(ident)
+                    count+=1
+            db.executemany("INSERT OR IGNORE INTO tg_mail VALUES(?,?,?,?,?,?)",
+                           ((self.state.ns,ident,source,received,json.dumps(card) if card else None,int(ident in noted))
+                            for ident,(received,card) in fresh.items()))
             self.state.put("mail-urgent-day",{"day":day,"count":count},db)
             self.state.put("mail-cursor:"+source,lower,db)
+            self.state.put("mail-status:"+source,{"at":now,"status":"ok"},db)
+            # A healthy completion lets a narrowed window grow gradually.
+            if lower==end and target<6*3600:
+                self.state.put(cap_key,min(target*2,6*3600),db)
             db.execute("DELETE FROM tg_mail WHERE ns=? AND received<?",(self.state.ns,now-MAX_AGE))
             db.execute("DELETE FROM tg_mail WHERE ns=? AND id IN "
                        "(SELECT id FROM tg_mail WHERE ns=? ORDER BY received DESC LIMIT -1 OFFSET ?)",
@@ -179,6 +273,7 @@ class MailWatch:
             return []
         now=self.s.clock()
         feedback=self.state.get("mail-feedback",{},db)
+        prefs=self.preferences(db)
         placeholders=",".join("?"*len(self.sources))
         candidates=[]
         rows=db.execute(f"SELECT id, source, received, payload FROM tg_mail WHERE ns=? "
@@ -190,7 +285,7 @@ class MailWatch:
             setting=feedback.get(card["sender_key"])
             if setting=="mute" or card["category"]=="promotion" or (unseen and card["priority"]=="low" and setting!="high"):
                 continue
-            score=card["score"]+(5 if setting=="high" else 0)
+            score=self.score(card,feedback,prefs)
             candidates.append((-score,-received,ident,source,card))
         candidates.sort(key=lambda item:item[:3])
         return [x[2:] for x in candidates[:limit]]
@@ -204,10 +299,11 @@ class MailWatch:
         day=moment.date().isoformat()
         with self.s.db() as db:
             db.execute("BEGIN IMMEDIATE")
-            if self.state.get("mail-digest-day",None,db)==day:
+            prefs=self.preferences(db)
+            if prefs["mode"]=="off" or self.state.get("mail-digest-day",None,db)==day:
                 return
             # Do not send an empty daily notice.
-            rows=self.ranked(db,unseen=True,max_age=36*3600)
+            rows=self.ranked(db,unseen=True,max_age=36*3600,limit=prefs["digest_limit"])
             if not rows:
                 return
             self.state.enqueue("mail-digest:"+day,"sendMessage",
