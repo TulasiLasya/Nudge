@@ -16,6 +16,7 @@ from .discovery import FOSS_EVENTS, has_phrase, key, parse_foss_atom, phrases
 from .gemini import NoRedirect
 from .program_discovery import ATCODER_CONTESTS, GSOC_TIMELINE, parse_atcoder, parse_gsoc
 from .research_calls import CMI, ICTS, parse_cmi, parse_icts
+from .student_discovery import MLH, NSP, parse_mlh, parse_nsp
 
 CATEGORIES = frozenset({"internship", "hackathon", "open-source", "scholarship", "contest", "student research"})
 BUILT_INS = {
@@ -24,9 +25,14 @@ BUILT_INS = {
     "atcoder": (ATCODER_CONTESTS, "text/html", parse_atcoder),
     "cmi": (CMI, "text/html", parse_cmi),
     "icts": (ICTS, "text/html", parse_icts),
+    "mlh": (MLH, "text/html", parse_mlh),
+    "nsp": (NSP, "text/html", parse_nsp),
 }
 MAX_FEEDS = 3
 MAX_BYTES = 128 * 1024
+# These two exact official pages include source-supplied layout and metadata.
+# Retain the tighter cap for every other feed, including custom manifests.
+BUILT_IN_LARGE = {MLH: 384 * 1024, NSP: 384 * 1024}
 MAX_ITEM_AGE_DAYS = 366
 HOST = re.compile(r"(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z][a-z0-9-]{1,61}\Z")
 UNSAFE = re.compile(r"[\x00-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]")
@@ -89,7 +95,7 @@ class OpportunityFeed:
             raise ValueError(f"Configure no more than {MAX_FEEDS} opportunity feeds.")
         names = tuple(dict.fromkeys((("foss",) if discovery else ()) + tuple(sources)))
         if set(names) - BUILT_INS.keys():
-            raise ValueError("NUDGE_DISCOVERY_SOURCES accepts foss, gsoc, atcoder, cmi, icts.")
+            raise ValueError("NUDGE_DISCOVERY_SOURCES accepts "+", ".join(BUILT_INS)+".")
         self.sources = {BUILT_INS[name][0]: BUILT_INS[name][1:] for name in names}
         self.topics = phrases(topics)
         self._cache_lock = threading.Lock()
@@ -125,11 +131,12 @@ class OpportunityFeed:
         if accept == "text/html":
             headers["Accept-Language"] = "en-US,en;q=0.9"
         request = Request(url, headers=headers)
+        cap = BUILT_IN_LARGE.get(url, MAX_BYTES) if url in self.sources else MAX_BYTES
         with self.opener.open(request, timeout=6) as response:
             if response.geturl() != url:
                 raise FeedError("Redirected opportunity feed.")
-            raw = response.read(MAX_BYTES + 1)
-        if len(raw) > MAX_BYTES:
+            raw = response.read(cap + 1)
+        if len(raw) > cap:
             raise FeedError("Opportunity feed exceeded the size cap.")
         return raw
 

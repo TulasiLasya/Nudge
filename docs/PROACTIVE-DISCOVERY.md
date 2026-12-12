@@ -1,6 +1,6 @@
 # Proactive discovery pilot
 
-Nudge can independently check five fixed public organizer sources without a JSON manifest, a provider account or a model call:
+Nudge can independently check seven fixed public organizer sources without a JSON manifest, a provider account or a model call:
 
 | Source name | What Nudge can read |
 | --- | --- |
@@ -8,14 +8,19 @@ Nudge can independently check five fixed public organizer sources without a JSON
 | `gsoc` | [Google Summer of Code's official timeline](https://developers.google.com/open-source/gsoc/timeline) for the dated **contributor** application window. Generic descriptions and organization milestones do not count. GSoC is an online mentorship program, not an internship. [Official eligibility and FAQ](https://developers.google.com/open-source/gsoc/faq#eligibility). |
 | `atcoder` | [AtCoder's upcoming contests](https://atcoder.jp/contests/) for scheduled contest starts. Start time is not a registration deadline; no background alerts are sent for those starts. |
 
+| `cmi` | [Chennai Mathematical Institute](https://www.cmi.ac.in/admissions/internships.php) CS summer internship date. |
+| `icts` | [ICTS-TIFR undergraduate research fellowship](https://icts.res.in/opportunities/snbhatt2027) official applicant deadline for the 2027 edition. |
+| `mlh` | [Major League Hacking's 2027 season calendar](https://www.mlh.com/seasons/2027/events): in-person events listed in India and digital or hybrid events on the first public results page. Preview only. |
+| `nsp` | India's [National Scholarship Portal](https://scholarships.gov.in/All-Scholarships): student application dates for PM-USP CSSS and the AICTE Pragati, Saksham, and Swanath technical-degree schemes, when listed as open. Preview only. |
+
 These are opt-in checks, not an open-web search or a comprehensive feed for jobs, scholarships, or hackathons.
 
 ## Try it
 
 1. In your private Nudge environment file, set the following. Leave background alerts off for the first preview. This works with `NUDGE_MODE=offline`: no Gemini key or model calls are needed.
    ```dotenv
-   NUDGE_DISCOVERY_SOURCES=foss,gsoc,atcoder,cmi,icts
-   NUDGE_OPPORTUNITY_TOPICS=Kerala,Chennai,hackathon,GSOC,DSA
+   NUDGE_DISCOVERY_SOURCES=foss,gsoc,atcoder,cmi,icts,mlh,nsp
+   NUDGE_OPPORTUNITY_TOPICS=Kerala,Chennai,hackathon,GSOC,DSA,scholarship
    NUDGE_WATCH_OPPORTUNITIES=0
    ```
 2. Restart the existing bot normally. In your private bot chat, send `/opportunities`. Expect up to five matching cards. A discovered event shows the start in your Nudge timezone and either an explicitly labelled deadline or “No explicit registration deadline found.” If there are no matches, clear the topics filter and retry. If a source cannot be reached, the bot reports a partial/source failure rather than misreporting it as no events.
@@ -36,16 +41,19 @@ Use `/agenda` after connecting Google Calendar. For the events already in the pr
 
 ## Boundaries
 
-- Built-in discovery contacts only the selected official source URLs, not contest details, trackers, images, or applicant pages. For external FOSS events, the preview links back to FOSS United's official timeline. Responses are capped at 128 KiB each; HTTPS pins public DNS resolution, verifies TLS, forbids redirects and sends no credentials. Successful built-in responses are reused for five minutes and filtered by current time on each read; a failed check is cached for one minute. Official page layouts can change and may cause a source check to fail independently.
+- Built-in discovery contacts only the selected official source URLs, not contest details, trackers, images, or applicant pages. For external FOSS events, the preview links back to FOSS United's official timeline. Responses are capped at 128 KiB each except the two exact MLH and NSP listing URLs, whose public HTML has a 384 KiB cap; HTTPS pins public DNS resolution, verifies TLS, forbids redirects and sends no credentials. Successful built-in responses are reused for five minutes and filtered by current time on each read; a failed check is cached for one minute. Official page layouts can change and may cause a source check to fail independently.
 - Deadline extraction recognizes clearly labelled application, registration or submission deadlines using ISO timestamps with UTC offset or an English month the parser recognizes, a 24-hour or AM/PM time and a timezone. IST is accepted only for this Indian public feed (not in email). Dates without time and zone, relative phrases, tentative dates, expired and conflicting dates are not promoted. The feed's publication timestamp represents an event start for this adapter, never a registration deadline.
 - There is no page crawl, automated application, eligibility check, calendar write or model reasoning. Alerts correlate matching email titles with local tasks only; arbitrary cross-application inference and broad web discovery remain future work. Feed and email deadlines may change between checks; always confirm with the organizer.
 
 ## Additional India-focused sources
 
-Set `NUDGE_DISCOVERY_SOURCES=foss,gsoc,atcoder,cmi,icts` using only the sources you want (FOSS United can still be enabled using its original flag). These are public, opt-in adapters: no scraping private accounts, no automatic sign-up, and no model calls.
+Set `NUDGE_DISCOVERY_SOURCES=foss,gsoc,atcoder,cmi,icts,mlh,nsp` using only the sources you want (FOSS United can still be enabled using its original flag). These are public, opt-in adapters: no scraping private accounts, no automatic sign-up, and no model calls.
 
 - **CMI CS summer internship:** [Official internship page](https://www.cmi.ac.in/admissions/internships.php). The parser distinguishes Computer Science from Mathematics, extracts the published date without inventing a cutoff time, and links the official form if present. Date-only cards are preview-only; no timed reminders or opportunity pushes are created.
 - **ICTS undergraduate research fellowship:** [Official 2027 call](https://icts.res.in/opportunities/snbhatt2027). The parser requires the specifically identified edition and the explicit applicant deadline, not the separate reference deadline. This adapter returns nothing after that edition closes; it does not assume the next edition's dates or requirements.
 - **Google Summer of Code** and **AtCoder** use their official schedule pages. A contest start is not an application deadline. The GSoC card links the official contributor eligibility rules; an online format or a stipend is not treated as proof of fee-free participation.
+
+- **Major League Hacking:** The parser uses the calendar's published structured start with timezone, plus location/format when supplied. It does not fetch event websites, pagination, or registration forms. A scheduled start is not a signup cutoff: confirm timing, eligibility, availability, and fees with the organizer. The fixed 2027 season URL requires updating for a new season; future editions are not assumed.
+- **National Scholarship Portal:** The parser takes the exact `Student Application Open till` field from each selected scheme row, never a later institute/verification date. A date without a time is shown as a date only and never pushed. Verify fresh versus renewal status and eligibility using the scheme specifications; Nudge does not access application pages, ask for IDs or check your eligibility.
 
 Eligibility is shown only as a summary when the expected official evidence is present, not a personal determination. Missing fees and other metadata remain unknown. Some opportunities still depend on trusted manifests: there is no general scholarship or hackathon search apart from the opt-in source results, and sources are not exhaustive. Start the host probe with just your chosen source(s), check all return reachable, then preview before enabling notifications.
