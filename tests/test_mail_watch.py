@@ -125,3 +125,17 @@ class MailWatcherTests(unittest.TestCase):
             out=str(replies)
             self.assertNotIn("316004",out)
             self.assertNotIn("inbox/code",out)
+
+    def test_read_only_metadata_can_classify_an_exact_academic_cutoff(self):
+        self.bot.mail.scan("gmail")
+        actual=self.fixture("assignment")
+        actual.update(title="Assignment deadline: 2026-12-12T06:30:00Z",sender_email="professor@college.example")
+        self.mock.rows=[actual]
+        self.now+=180
+        self.bot.mail.scan("gmail")
+        self.bot.deliver()
+        pushes=self.messages()
+        self.assertEqual(len(pushes),1)
+        self.assertIn("Academic email",pushes[0]["text"])
+        self.assertNotIn("professor@",pushes[0]["text"])
+        self.assertIn("Assignment deadline",self.bot.mail.view()["text"])

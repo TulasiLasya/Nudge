@@ -48,7 +48,7 @@ CATEGORIES = {
 ACTIONS = {
     "submit": re.compile(r"\b(?:please (?:submit|upload|complete|fill)|must (?:submit|upload|complete)|"
                          r"submission (?:deadline|closes?|due)|submit (?:your|the)|"
-                         r"assignment (?:due|submission))\b", re.I),
+                         r"assignment (?:due|submission|deadline))\b", re.I),
     "respond": re.compile(r"\b(?:please (?:reply|respond|confirm|rsvp)|reply by|respond by|"
                           r"confirmation required|response required|rsvp by)\b", re.I),
     "review": re.compile(r"\b(?:please review|review requested|review required|changes requested)\b", re.I),
@@ -60,6 +60,8 @@ ACTIONS = {
 }
 # Explicit relative language can strengthen a provider-marked message only
 # while its actual received timestamp is recent. It is never made into a date.
+ACADEMIC_CUTOFF = re.compile(r"\b(?:assignment|homework|coursework|lab)\s+(deadline(?=\s*[:\-])|due)\b", re.I)
+RESPONSE_CUTOFF = re.compile(r"\b(?:reply|respond|rsvp)\s+by\b", re.I)
 RELATIVE = re.compile(
     r"\b(?:by (?:end of (?:the )?day |eod )?(?:today|tomorrow)|"
     r"(?:due|closes?|responses? required) (?:today|tomorrow)|within (?:24|48) hours)\b", re.I
@@ -204,7 +206,9 @@ def classify(source, row, now, profile=None):
     due = None
     extracted = None
     if not promoted and not copied and not UNCERTAIN.search(copy):
-        extracted = explicit_deadline(copy)
+        normalized=ACADEMIC_CUTOFF.sub(lambda m: "submission "+m[1],copy)
+        normalized=RESPONSE_CUTOFF.sub("submission due by",normalized)
+        extracted = explicit_deadline(normalized)
         due = _epoch(extracted)
         if due is not None and not 0 < due - current <= 366 * DAY:
             due = None

@@ -41,7 +41,8 @@ def _record(source, row, now, profile):
     from .mail_triage import classify
     # Current adapters intentionally return header metadata only.
     raw={**row,"received":row.get("received_epoch"),"sender":row.get("sender_email"),
-         "promotion":bool(row.get("is_promotion") or row.get("is_bulk"))}
+         "promotion":bool(row.get("is_promotion") or row.get("is_bulk")),
+         "priority":row.get("priority") or bool(row.get("is_important"))}
     return classify(source,raw,now,profile)
 
 
