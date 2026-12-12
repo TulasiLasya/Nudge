@@ -36,7 +36,7 @@ COMMANDS = [
     ("start","Open the private menu"), ("tasks","List tasks"), ("reminders","List reminders"),
     ("memories","View saved memories"), ("memory_status","See what is local or shared"),
     ("briefing","Show a local briefing"), ("agenda","Show tasks and upcoming calendar items"),
-    ("source","Preview a connected application"),
+    ("source","Preview a connected application"), ("review","Review open deadlines and selected apps"),
     ("opportunities","List upcoming dates from trusted feeds"),
     ("opportunity_topics","View or set topics for discovery"), ("help","Show commands"),
     ("status","Check delivery status"), ("usage","Check Gemini budget"),
@@ -156,7 +156,7 @@ class Telegram:
             return self.texts("Nudge is connected to this private chat. Try /task Read DAA or /help.", True)
         if verb == "/help":
             return self.texts("Telegram: /briefing, /agenda, /briefing_time HH:MM|off, /quiet HH:MM HH:MM|off,\n"
-                              "/memory_status, /source NAME, /opportunities, /opportunity_topics, /opportunity_alerts, "
+                              "/memory_status, /source NAME, /review [APPS], /opportunities, /opportunity_topics, /opportunity_alerts, "
                               "/profile, /opportunity_save ID, /opportunity_dismiss ID, /opportunity_feedback, /draft SUBJECT | POINTS, "
                               "/say TEXT and /status. Local Nudge commands also work.\n\n"
                               + self.agent.command("/help"))
@@ -213,6 +213,13 @@ class Telegram:
             if self.media is None:
                 return self.texts("Voice is off. See the media setup guide.")
             return [("sendVoice",{"chat_id":self.owner_id},self.media.speak(arg))]
+        if verb in {"/review", "/deadlines"}:
+            from .review import report, source_args
+            try:
+                sources = source_args(arg)
+            except ValueError as error:
+                return self.texts(str(error))
+            return self.texts(report(self.store, self.connectors, sources))
         if verb=="/source":
             from .connectors import ConnectorError, render
             if not self.connectors or arg not in {"gmail","outlook","github","calendar","drive"}:
