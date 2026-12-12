@@ -21,7 +21,9 @@ class Alerts:
         self.deadline_hints=deadline_hints
 
     def opportunity_cards(self, *, require_deadline=False):
-        items=self.feed.fetch(now=datetime.fromtimestamp(self.bot.store.clock(),timezone.utc))
+        now=datetime.fromtimestamp(self.bot.store.clock(),timezone.utc)
+        topics=self.bot.state.get("opportunity-topics")
+        items=self.feed.fetch(now=now) if topics is None else self.feed.fetch(now=now,topics=topics)
         cards=[]
         for r in items:
             due=r["deadline"]

@@ -36,7 +36,8 @@ COMMANDS = [
     ("memories","View saved memories"), ("memory_status","See what is local or shared"),
     ("briefing","Show a local briefing"), ("agenda","Show tasks and upcoming calendar items"),
     ("source","Preview a connected application"),
-    ("opportunities","List upcoming dates from trusted feeds"), ("help","Show commands"),
+    ("opportunities","List upcoming dates from trusted feeds"),
+    ("opportunity_topics","View or set topics for discovery"), ("help","Show commands"),
     ("status","Check delivery status"), ("usage","Check Gemini budget"),
 ]
 RECALL = re.compile(r"^(?:do you remember anything|what (?:do you remember|did i tell you)|"
@@ -143,7 +144,7 @@ class Telegram:
             return self.texts("Nudge is connected to this private chat. Try /task Read DAA or /help.", True)
         if verb == "/help":
             return self.texts("Telegram: /briefing, /agenda, /briefing_time HH:MM|off, /quiet HH:MM HH:MM|off,\n"
-                              "/memory_status, /source NAME, /opportunities, /draft SUBJECT | POINTS, "
+                              "/memory_status, /source NAME, /opportunities, /opportunity_topics, /draft SUBJECT | POINTS, "
                               "/say TEXT and /status. Local Nudge commands also work.\n\n"
                               + self.agent.command("/help"))
         if verb == "/memory_status" or RECALL.match(value):
@@ -216,6 +217,22 @@ class Telegram:
                 return self.texts(draft_reply(subj.strip(),points.strip()))
             except ConnectorError as error:
                 return self.texts(str(error))
+        if verb=="/opportunity_topics":
+            from .discovery import phrases
+            if len(arg)>900:
+                raise ValueError("Use up to 12 short comma-separated topics.")
+            default="Using the topics from your configuration. Use /opportunity_topics all to show every topic."
+            if arg.casefold()=="reset":
+                self.state.put("opportunity-topics",None)
+                return self.texts(default)
+            topics=self.state.get("opportunity-topics")
+            if arg:
+                topics=[] if arg.casefold()=="all" else [" ".join(p) for p in phrases(arg.split(","))]
+                self.state.put("opportunity-topics",topics)
+            if topics is None:
+                return self.texts(default)
+            return self.texts("Opportunity topics: "+(", ".join(topics) if topics else "all")
+                              +". Use /opportunity_topics reset to restore configuration defaults.")
         if verb=="/opportunities":
             if not self.alerts or not self.alerts.feed.feeds:
                 return self.texts("No trusted feeds configured. See docs/PROACTIVE-DISCOVERY.md.")

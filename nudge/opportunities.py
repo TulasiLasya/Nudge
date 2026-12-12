@@ -155,10 +155,11 @@ class OpportunityFeed:
         return {"id": ident, "title": " ".join(title.split()), "category": cat,
                 "deadline": due, "url": url, "source": source, "evidence_url": evidence}
 
-    def fetch(self, now=None):
+    def fetch(self, now=None, *, topics=None):
         now = now or datetime.now(timezone.utc)
         if now.tzinfo is None:
             raise ValueError("Use a timezone-aware datetime.")
+        topics = self.topics if topics is None else phrases(topics)
         results = {}
         errors = 0
         for feed in self.feeds:
@@ -173,11 +174,34 @@ class OpportunityFeed:
             for item in found:
                 if item is None:
                     continue
-                if self.topics:
+                if topics:
                     words = key(item.get("search", f'{item["title"]} {item["category"]}'))
-                    if not any(has_phrase(topic, words) for topic in self.topics):
+                    if not any(has_phrase(topic, words) for topic in topics):
                         continue
                 results.setdefault(item["id"], item)
         self.errors = errors
         return sorted(results.values(), key=lambda item: (
             not item["deadline"], item["deadline"] or item["starts"], item["id"]))[:10]
+
+
+def main(argv=None):
+    """Check configured public sources from the target host without Telegram."""
+    import argparse
+    from .__main__ import config
+    parser = argparse.ArgumentParser(description="Check configured public opportunity sources")
+    parser.parse_args(argv)
+    try:
+        feed = OpportunityFeed.from_config(config())
+        if not feed.feeds:
+            print("No discovery sources configured. Set NUDGE_DISCOVERY_FOSS=1 to try FOSS United.")
+            return 2
+        records = feed.fetch(topics=())
+    except (OSError, ValueError):
+        print("Invalid or unreadable discovery configuration. See docs/PROACTIVE-DISCOVERY.md.")
+        return 2
+    checked = len(feed.feeds)-feed.errors
+    print(f"Sources reachable and parsed: {checked}/{len(feed.feeds)}; upcoming records: {len(records)}.")
+    return 1 if feed.errors else 0
+
+if __name__ == "__main__":
+    raise SystemExit(main())

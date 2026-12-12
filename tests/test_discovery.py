@@ -153,3 +153,43 @@ class DiscoveryTest(unittest.TestCase):
         self.assertIn("An open Nudge task has the same title", messages[0])
         self.assertNotIn("Private text stays local", messages[0])
         self.assertEqual(connector.fetch.call_count, 2)
+
+    def test_owner_topic_override_is_local_persistent_and_revertible(self):
+        feed, opener = self.make_feed(DEADLINED, TENTATIVE, topics=("Kochi",))
+        bot, api = self.setup_bot()
+        bot.alerts=Alerts(bot,None,feed)
+        bot.state.receive([update(n=1,text="/opportunity_topics unmatched",owner=OWNER+1)],bot.authorized)
+        bot.cycle(False)
+        self.assertIsNone(bot.state.get("opportunity-topics"))
+        def command(worker, text):
+            return "".join(data["text"] for _,data,_ in worker.message({"text":text}))
+        self.assertIn("foss meetup",command(bot,"/opportunity_topics FOSS Meetup"))
+        opener.open.assert_not_called()
+        restarted=Telegram(bot.store, Agent(bot.store),api,OWNER)
+        restarted.alerts=Alerts(restarted,None,feed)
+        self.assertIn("FOSS Meetup",command(restarted,"/opportunities"))
+        self.assertNotIn("Kerala Student Hack",command(restarted,"/opportunities"))
+        command(restarted,"/opportunity_topics all")
+        self.assertIn("Kerala Student Hack",command(restarted,"/opportunities"))
+        command(restarted,"/opportunity_topics reset")
+        self.assertNotIn("FOSS Meetup",command(restarted,"/opportunities"))
+        opener.open.assert_called_once()
+
+    def test_discovery_probe_distinguishes_empty_success_from_source_failure(self):
+        from contextlib import redirect_stdout
+        from io import StringIO
+        from unittest.mock import patch
+        from nudge.opportunities import main
+        feed, opener = self.make_feed()
+        with patch.object(OpportunityFeed,"from_config",return_value=feed):
+            result=StringIO()
+            with redirect_stdout(result):
+                self.assertEqual(main([]),0)
+            self.assertIn("1/1; upcoming records: 0",result.getvalue())
+        feed, opener = self.make_feed()
+        opener.open.side_effect=TimeoutError()
+        with patch.object(OpportunityFeed,"from_config",return_value=feed):
+            result=StringIO()
+            with redirect_stdout(result):
+                self.assertEqual(main([]),1)
+            self.assertIn("0/1",result.getvalue())
