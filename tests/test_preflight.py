@@ -92,3 +92,10 @@ class PreflightTests(unittest.TestCase):
         self.assertFalse(report["checks"]["private_state"])
         self.assertFalse(report["checks"]["user_unit_files"])
         self.assertEqual(self.state.stat().st_mode & 0o777, 0o755)
+
+    def test_invalid_new_watch_configuration_fails_before_activation(self):
+        self.configure("NUDGE_DISCOVERY_FOSS=yes\nNUDGE_DEADLINE_HINTS=wrong\nNUDGE_WATCH_SOURCES=drive\n")
+        status, report = self.preflight()
+        self.assertEqual(status, 1)
+        for name in ("opportunity_config", "boolean_settings", "watch_sources"):
+            self.assertIs(report["checks"][name], False)

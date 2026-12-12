@@ -8,6 +8,8 @@ from pathlib import Path
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from .__main__ import boolean, config
+from .alerts import selected
+from .opportunities import OpportunityFeed
 from .gemini import Gemini
 from .telegram import positive_id
 from .telegram_api import BotAPI
@@ -90,7 +92,9 @@ def check(home):
             record("boolean_settings", lambda: all(
                 isinstance(boolean(conf, name), bool) for name in (
                     "NUDGE_AUTO_MEMORY", "NUDGE_SHARE_CONTEXT", "NUDGE_TELEGRAM_MEDIA",
-                    "NUDGE_WATCH_OPPORTUNITIES")))
+                    "NUDGE_WATCH_OPPORTUNITIES", "NUDGE_DEADLINE_HINTS")))
+            record("opportunity_config", lambda: OpportunityFeed.from_config(conf))
+            record("watch_sources", lambda: selected(conf["NUDGE_WATCH_SOURCES"]) is not None)
             record("media_mode", lambda: conf["NUDGE_TELEGRAM_MEDIA"] != "1"
                    or conf["NUDGE_MODE"] == "gemini")
             if conf["NUDGE_MODE"] == "gemini":
